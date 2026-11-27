@@ -161,3 +161,329 @@ feeding stays plain right-click, no sneak — no conflict.)
 - Race-change rules beyond "admin command only" — workshop later (Tyler).
 - Server whitelist: NONE by Tyler's decision 2026-11-25 — the address stays
   inside the Argutus server only.
+
+## Subraces — the Vampire overlay (Tyler 2026-11-27, SPEC ONLY this pass)
+
+SUBRACE OVERLAY MODEL: the race record gains a SUBRACE field
+(nullable, ONE slot — a general mechanism; VAMPIRISM is its
+first and only current content, never hardcoded as the sole
+possibility). A Dwarf who becomes a vampire is a DWARF-VAMPIRE:
+base race retained (identity, traits). Composition reads
+BASE race with a vampire marker — SUPERSEDED for all
+ethnostate-facing purposes by SUBRACE UNITY (below, Tyler
+2026-11-27 17:21): ethnostate math reads EFFECTIVE RACE. The
+existing Vampire HOMELAND shade perk becomes a SUBRACE perk
+applying per-person, not a separate race's homeland.
+TRAIT PACKAGE: the current standalone Vampire race's traits
+become THE vampire subrace package, applied ON TOP of each
+host race's own traits (host traits remain — that is what
+makes a Dwarf-Vampire different from an Elf-Vampire).
+CONFLICT TABLE (per axis, no blanket rule):
+| Axis | Winner |
+|---|---|
+| Sunlight / shade | SUBRACE (vampire package) |
+| Sleep / phantom interaction | SUBRACE |
+| Night senses | SUBRACE |
+| Feeding (blood) | SUBRACE |
+| Everything else (size, diet breadth, craft/mining/flight axes, homeland affinity beyond shade) | HOST race |
+CONSEQUENCES: (1) the VAMPIRE-DWARF FORK IS DISSOLVED — closed,
+no two-race stacking, no curated hybrid; Dwarf-Vampire is just
+the overlay. (2) The old Races<->Vampirism-mod link plan
+(Phases 1-3) is SUPERSEDED — the plugin subrace is the
+universal layer on BOTH servers (the hybrid's Vampirism mod
+keeps its own progression; it may fire the grant hook below).
+(3) "Vampire" is no longer a standalone base-race pick.
+ACQUISITION — TWO DOORS (Tyler: "Vampire is selectable, and it
+is also transmissiable"):
+DOOR 1 — SELECTABLE: at race selection any base race may be
+picked WITH the Vampire subrace (picker presents the subrace
+as an overlay choice on the base race — GUI + text parity;
+picking the legacy "Vampire" entry routes into
+base-race-then-subrace, no dead ends).
+DOOR 2 — TRANSMISSIBLE: plugin-native on both servers. THE
+TURNING: a vampire performs a bite/rite on a target (proximity,
+per-sire config cooldown, sire pays the feeding/blood cost from
+the vampire package's EXISTING economy — no second economy).
+The subrace takes hold after a TURNING PERIOD (default one
+full night cycle; pending state is a data field). CONSENT:
+player targets — OFFER/ACCEPT only, GUI prompt showing the
+full trait consequences (no non-consensual player turning —
+hard rule, griefing vector). Citizen targets — acceptance by
+disposition (Undeath/Death-faith citizens and morbid/curious
+traits accept readily; others refuse, flee, or report); a
+FORCED turning attempt is an assault-class offense their
+faction notices (a hostile-faith Theocracy treats foreign
+turning of its citizens as an attack on the faith — grievance).
+SIRE-PROGENY links are RECORDED (who turned whom, when; Annals
+entries for notable turnings; progeny counts are public data
+in the race view). SPREAD SHAPE: NO passive/aura infection —
+vampirism moves only by deliberate turning (plus selection and
+the mod hook). A town "going vampire" is always somebody's
+campaign: politics, not weather. GRANT HOOK: subrace grants
+fire through ONE pluggable event any system may call (the
+hybrid's Vampirism mod among them — the mod bridge itself is
+not built this pass). Criminalizing the subrace itself is a
+Justice status-offense hook where a constitution allows status
+crimes (Justice slot).
+CURE — REVERSIBLE IS LAW (Tyler: "allow for vampirism to be
+reversed somehow"). ASYMMETRY: the base RACE pick stays
+permanent under the standing rule; only the subrace OVERLAY is
+reversible. A cured Dwarf-Vampire is a Dwarf; there is no road
+from Dwarf to Elf. THE CURE IS A FAITH RITE AT A CHURCH (Tyler 2026-11-27:
+"yes, let it happen at churches and be a faith cure" — the
+proposal collapses to settled law): performed at ArgutusFaith
+temple buildings (shrine/temple/cathedral), officiated by a
+PRIEST (citizen priest desk or a player of the faith with the
+role). The crafted-cure route is CUT; the pilgrimage survives
+only as flavor — the journey to a willing church is the ordeal.
+SCALING: fresh infections (inside the turning-period window)
+are curable at any SHRINE by any priest — cheap, near-certain;
+established vampirism needs a TEMPLE and a real rite cost
+(offerings/materials paid INTO the temple — the faith's economy
+receives them, not a burn); ancient vampires (config age
+threshold) need a CATHEDRAL and carry a failure chance
+(failure = rite consumed, vampirism remains, partial effect:
+the sunlight axis softens for a time — never death, never a
+worse state). FAITH POSTURE governs availability: Undeath/
+Death-tenet faiths REFUSE (their priests may report the
+asking); Sun/healing-tenet faiths cure as a MISSION (reduced
+cost; their temples advertise it in the faith directory);
+neutral faiths cure at standard cost. A vampire may have to
+TRAVEL to a willing faith's church — a hostile border makes
+that a story, not a menu. MODULARITY CONSEQUENCE, stated
+plainly: the cure requires ArgutusFaith installed — a server
+running Races without Faith has selectable/transmissible
+vampirism with NO cure, by Tyler's chosen mechanism.
+THEOCRACY CURE BONUS (Tyler: "theocracies get the bonus for
+doing it" — no new currency; the bundle, flagged as the chosen
+form): curing REWARDS the curer in existing currencies —
+(1) PRESTIGE: each cure in a THEOCRACY's churches is a Crown
+prestige input for that faction (small per cure, capped per
+period) — THEOCRACY-ONLY: temples under other governments earn
+their offerings and the drift, but the STATE bonus is the
+Theocracy's perk (where faith and state are one, saving souls
+is statecraft); (2) CONVERSION DRIFT: the cured leaves with a
+real drift step toward the CURING faith (+ a smaller household
+drift echo); (3) the rite offerings already flow to the temple
+economy, and cure-seekers spend in the town as pilgrims
+(visitor tag in the normal spending loop). ANTI-FARM: prestige
+counts once per unique person per long config window;
+turn->cure cycling yields nothing after the first, and the
+sire-line/Annals record makes cycles visible (NPC theocracies
+cure walk-ins; they never run cure mills). The FAITH DIRECTORY
+lists which churches perform cures + their government.
+Common mechanics: cure DIFFICULTY scales with
+time-as-vampire (inside the turning-period window a dawn rite
+suffices; an ancient vampire's cure is a major undertaking
+with failure chance and partial effects — never death); the
+SIRE LINE keeps the history (cured is a status in the lineage
+record, not an erasure — the Annals keep who was what); the
+cured may be RE-TURNED later (each turning recorded). Citizens
+are curable by the same routes (their disposition/faith decides
+willingness — an Undeath-faith citizen refuses the cart to the
+temple). FORCED CURING: never on a player without consent
+(hard rule, mirrors turning). Curing a PRISONER citizen against
+their will is ledgered as a bodily violation with grievance
+weight — and systematic forced curing of co-religionists is
+PERSCECUTION EVIDENCE for the religious-war CB (cross-ref
+FAITH-SPEC §F11).
+MIGRATION — SETTLED (Tyler 2026-11-27 17:21: "cursed treant
+is my race"). THE VAMPIRE FILE IS NOW FULLY CLOSED — zero open
+items. (a) TYLER'S OWN RECORD: base race TREANT + Vampire
+subrace = the CURSED TREANT bespoke variant. His UUID
+(4494dd07-9a8b-491d-a73e-6e85f304a2a6) carries race=VAMPIRE on
+BOTH servers' players.yml (verified 2026-11-27 against the
+live stores); the migration rewrites it to TREANT + VAMPIRE
+subrace. The races store is shared/combined — one migration
+covers both servers. Do not re-ask his base race, ever. The
+Cursed Treant TRAIT runtime still waits on Tyler's approval
+of the drafted sheet below; the identity migration is settled
+regardless. (b) EVERY OTHER standalone-Vampire player gets
+the one-time base-race CHOICE PROMPT at first login after
+migration (the designed default path). STORE CHECK
+2026-11-27: Tyler's is the ONLY standalone-Vampire record on
+either server (hybrid's other records are HALFLING, DWARF,
+ELF) — the prompt currently has no one to serve; it ships
+anyway for completeness. Migration tooling: per-player record
+rewrite with a FULL pre-migration backup of the races stores,
+executed only in the Races release under the empty-window
+discipline. The Races release is its own slot AFTER the
+current wave.
+SUBRACE UNITY (Tyler 2026-11-27 17:21: "subrace unity" —
+"make vampire a race that still works as an ethnostate and
+overrides the other racial stuff"). THE DESIGN RULE: for
+ETHNOSTATE purposes, VAMPIRE COUNTS AS A RACE. Define
+EFFECTIVE RACE = the Vampire subrace if present, else the
+base race. ONE function, one source of truth (the
+constitution article-citation pattern: every consumer cites
+it, nobody reimplements it). Effective race wires into:
+- COMPOSITION: ethnostate / dominant / melting-pot math
+  counts members by EFFECTIVE race. A faction of
+  Dwarf-Vampires, Elf-Vampires and a Cursed Treant IS a
+  Vampire ethnostate if effective-vampires meet the threshold
+  — base-race diversity underneath is invisible to the check.
+  Conversely a non-vampire Dwarf in that faction counts as
+  NON-state-race (effective Dwarf != Vampire);
+  second-class / honorary-citizen rules key on effective race.
+- HOMELAND SYNERGY: the Vampire ethnostate's state synergy is
+  the vampire one (sunlight damage halved — the existing
+  Vampire homeland synergy, applying as the subrace homeland
+  benefit to vampire members in own faction land). A vampire
+  member does NOT claim their base race's homeland synergy
+  for state purposes while the subrace is carried.
+- MIGRATION ACCEPTANCE (NPCs): the rule "ethnostate
+  destinations accept state-race only" reads EFFECTIVE race —
+  a vampire citizen of any base race is acceptable to a
+  vampire ethnostate and unacceptable (as non-state) to, e.g.,
+  a Dwarf ethnostate; a non-vampire Dwarf IS acceptable to
+  the Dwarf ethnostate even if their Dwarf-Vampire cousin is
+  not.
+- FACTION POLICY / RECRUITMENT checks, Director evaluation of
+  composition, and any Justice/Faith rule citing ethnostate
+  status read the same function.
+SCOPE LIMIT (do not over-read): Subrace Unity governs
+ethnostate / composition / acceptance ONLY. Traits still
+layer base + subrace per the conflict table; the
+signature-active slot rule (Summon Thrall override) is
+unchanged; bloodline / succession / faith read base race and
+subrace as their own designs specify. CURING strips the
+subrace -> effective race reverts to base race at the next
+composition check (a cured member can quietly end an
+ethnostate's threshold — intended; the composition view shows
+a WARNING when a faction sits near the line).
+ARGUTUS FACTION POLICY (Tyler 2026-11-27, his faction, his
+word): "vampire of anykind is welcome in my faction." Argutus
+accepts vampire-effective-race members without base-race
+prejudice. Recorded as a policy on the Argutus faction record
+(recruitment/acceptance stance, shown in /f — GUI + text
+parity) in the Races release; it is a player-set policy for
+HIS faction only — no other faction's stance changes.
+CITIZEN NOTE (NPCs cross-ref): citizen race tags gain the
+subrace field SHAPE in data; whether citizens can BECOME
+vampires by turning is covered by Door 2's citizen disposition
+rules above; no other citizen acquisition is specced.
+SIGNATURE ACTIVE SLOT (Tyler 2026-11-27): ONE signature-active
+slot per character — the general rule: a character holds
+exactly ONE signature active, their base race's, UNLESS a
+subrace with its own signature active overrides the slot. The
+Vampire subrace's signature active is SUMMON THRALL (the
+existing Vampire race active, carried into the subrace package
+unchanged): any character carrying the Vampire subrace has
+Summon Thrall in the slot and does NOT have their base race's
+signature active. The PASSIVE package layers as ruled (host
+passives + vampire passives per the conflict table); only the
+active slot is winner-take-all, and the vampire wins it.
+COROLLARY: curing the vampirism RESTORES the base race's
+signature active (the slot reverts when the subrace lifts;
+Summon Thrall is lost with the subrace, including any thrall
+currently summoned — the thrall is dismissed at cure, recorded
+as released, not killed). INFORMED CONSENT: the selection GUI
+and the turning offer/accept prompt both state the override in
+plain text before commitment ("Becoming a vampire replaces
+your <base race> skill with Summon Thrall for as long as you
+carry the subrace"). CITIZENS: citizen vampires carry the
+passive package only — signature actives are player-facing in
+this pass; citizens do not cast Summon Thrall (no
+thrall-summoning AI; a citizen's subrace shows in traits/
+standing/faith math only). Scope line, not a bug.
+
+## BESPOKE VARIANTS — combinations that don't stack, they're designed (Tyler 2026-11-27)
+
+The overlay model gains a BESPOKE VARIANT registry: combinations
+whose parent mechanics DIRECTLY contradict don't stack — they're
+designed as a third thing descended from both. First (and
+currently only) entry: TREANT x VAMPIRE = the CURSED TREANT.
+Until its sheet is APPROVED by Tyler, Treant+Vampire is BLOCKED
+at selection and at turning with an honest in-GUI note ("This
+combination takes a cursed form that is still being designed").
+The other combinations ship without it — the subrace release is
+not held hostage to one sheet.
+
+### CURSED TREANT — DRAFT SHEET (APPROVAL-GATED: no runtime until Tyler approves)
+
+WHY IT EXISTS: a normal treant's core is photosynthesis —
+sunlight FEEDS it; the vampire package's core is sun damage. No
+stacking rule resolves a contradiction that central; the curse
+TRANSFORMS the treant instead.
+THE UNIFIED LOOP (the whole sheet hangs on this): DAY = burn
+and shelter; NIGHT = feed and hunt. Very hard to kill after
+dark; starving and exposed at noon. Counters stay legible:
+fire, axes, daylight, dawn sieges. Its strength window is the
+same window every vampire already plays around — the night side
+of the world grew a tree; it is not a raid boss.
+FEEDING — FULLY REPLACED (Tyler 2026-11-27: "moonlight and
+blood" rather than food):
+- MOONLIGHT [parent: Treant Photosynthesis "+1 hunger per 8s in
+  direct sunlight, never drains"] — INVERTED PHOTOSYNTHESIS:
+  under open night sky, hunger refills at +1 per 8s (the treant
+  number, mirrored exactly — same engine, flipped clock) and
+  never drains while under the moon.
+- BLOOD [parent: Vampire Blood Feeding] — the standard
+  empty-hand bite works UNCHANGED (same numbers, same cooldown,
+  same transfer rules): roots-and-fangs as flavor, identical
+  mechanics to every other vampire's bite.
+- FOOD = NOTHING [parent: Vampire "normal food restores 50%"
+  — HARDENED to zero for this variant]: it isn't an animal
+  anymore; eating gives it no sustenance at all.
+SUN AXIS [parent: Vampire sunlight] — the curse wins outright:
+damage over time in direct sun (no ignition), prevented by
+shade, water, or a worn helmet, exactly per the package.
+NIGHT PACKAGE [parent: Vampire night traits] — Strength I,
+Speed I, Night Vision at night; lifesteal 20% of melee damage;
+hostile mobs do not target it (undead trait); cannot sleep.
+LIGHT-DEPENDENT [parent: Treant "without sunlight, hunger
+drains 2x"] — REPLACED by the moonlight loop above: the drain
+penalty now belongs to the DAY (a Cursed Treant caught under a
+roof at noon neither feeds nor rests; underground it starves
+like any vampire away from blood).
+VERDANT PRESENCE -> GRAVE BLOOM [parent: Treant Verdant
+Presence "crops/plants within 8 blocks grow faster"] —
+INVERTED by the curse: fungi, mushrooms, nether wart and dead
+things thrive in its radius; LIVING crops get no bonus — the
+garden does not thrive around it, it haunts.
+SIGNATURE ACTIVE [parent: the slot rule + Treant BLOOM] —
+DRAFT DECISION for approval: the slot rule holds (Summon
+Thrall, as for every vampire); Bloom's heal is absorbed into
+the Grave Bloom presence as flavor rather than kept as a
+second active. (If Tyler prefers Grave Bloom as the active,
+the slot swaps — one line in this sheet, decided at approval.)
+BODY [parent: Treant Bark hide] — max health 22 retained.
+RAIN REGENERATION [parent: Treant "Regeneration I while
+rained on"] — inherited UNCHANGED (Tyler 2026-11-27 17:20,
+corrected in the same breath: "rain i mean"): RAIN ONLY —
+falling from the sky, per the base trait. Standing in or
+swimming in water grants it NOTHING; the curse did not take
+this trait and did not widen it. SYNERGY (the variant's
+signature weather): a rainstorm is the Cursed Treant's safest
+daytime — regeneration running AND cloud cover against the
+sun. The vampire package's sun damage already keys on direct
+sun exposure (shade/water/helmet prevent it), so rain cover
+mitigates naturally under that rule — no new code concept;
+stated here so the approval pass sees it, not silently
+assumed.
+CONS RETAINED [parent: Treant cons] — fire damage +50% and
+burns longer; axes deal +25% damage to it. The counters are
+the sheet's honesty: the night tree still fears the axe and
+the torch, exactly like its un-cursed parent.
+
+### CONTRADICTION AUDIT — every base race x Vampire (2026-11-27)
+
+Method: check the sun axis, feeding axis, sleep axis, and
+water/breath axes for DIRECT contradiction (one side's core
+mechanic negating the other's core mechanic). Rate tensions
+and redundancies are NOT contradictions and are cleared.
+| Pair | Verdict | Note |
+|---|---|---|
+| Human x Vampire | CLEARED | No axis conflicts; the baseline takes the package whole. |
+| Elf x Vampire | CLEARED | Night Vision duplicates (redundant, harmless); Mining Fatigue below Y=0 is a tension with night life, not a negation. |
+| Dwarf x Vampire | CLEARED | Daylight hunger con prices a sun life the vampire doesn't live; the deep/night kit synergizes. |
+| Orc x Vampire | CLEARED | Hunger +30% is a rate on the feeding axis, not a negation — blood feeding still feeds; the con's weight shifts, noted for balance review. |
+| Halfling x Vampire | CLEARED | No axis conflicts. |
+| Tiefling x Vampire | CLEARED | Freeze axis untouched by the package; potion penalty and lifesteal are different channels. |
+| Merfolk x Vampire | CLEARED | Water is the vampire's sun refuge AND the merfolk's home — synergy, not contradiction; dry-out clock unaffected. |
+| Demon x Vampire | FLAGGED | The vampire package names WATER as a sun refuge; the Demon's core con makes water acid — that refuge does not exist for a Demon-Vampire (shade/helmet remain). One vampire mitigation negated by the host's core con. PUT TO TYLER — no design proposed, nothing built. |
+| Aarakocra x Vampire | CLEARED | Flight hunger runs on the hunger bar, which blood feeding fills; no axis negated. (Sleep axis resolves to the subrace per the conflict table.) |
+| Treant x Vampire | BESPOKE | Direct sun contradiction (photosynthesis vs sun damage) — designed as the CURSED TREANT, draft above, approval-gated. |
+Only the Cursed Treant is pre-authorized for bespoke design.
+Flagged pairs are put to Tyler with the contradiction named —
+never silently stacked, never silently designed around.
