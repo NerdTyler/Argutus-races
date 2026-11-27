@@ -1,0 +1,145 @@
+# ArgutusRaces configuration.
+# Every numeric value from the design spec lives here - tuning needs no rebuild.
+
+engine:
+  tick-period-ticks: 40        # effects engine period (40 ticks = 2 seconds)
+  darkness-light-level: 7      # block light at or below this counts as "darkness"
+
+# Attribute modifiers applied on join / respawn / race change.
+attributes:
+  elf-health: -2               # 20 -> 18
+  dwarf-health: 4              # 20 -> 24
+  orc-health: 6                # 20 -> 26
+  halfling-health: -2          # 20 -> 18
+  aarakocra-health: -8         # 20 -> 12
+  treant-health: 2             # 20 -> 22
+  elf-speed-multiplier: 0.10   # +10% movement speed
+  dwarf-speed-multiplier: -0.08
+  halfling-luck: 1.0
+
+xp:
+  human-multiplier: 1.25
+  orc-multiplier: 0.75
+
+# Hunger drain rates (applied fractionally, so 0.8 really is 20% slower).
+hunger:
+  human-drain-multiplier: 0.8
+  dwarf-surface-drain-multiplier: 1.25
+  orc-drain-multiplier: 1.3
+  treant-dark-drain-multiplier: 2.0
+
+damage:
+  elf-fall-multiplier: 0.5
+  halfling-fall-multiplier: 0.25
+  elf-arrow-multiplier: 1.2
+  orc-bow-multiplier: 0.8
+  orc-melee-multiplier: 1.15
+  halfling-melee-multiplier: 0.85
+  tiefling-fire-multiplier: 0.5
+  treant-fire-multiplier: 1.5
+  treant-extra-burn-ticks: 40
+  treant-axe-multiplier: 1.25
+  merfolk-trident-ocean-multiplier: 1.25
+  merfolk-trident-fresh-multiplier: 1.10
+
+elf:
+  fatigue-below-y: 0           # Mining Fatigue while below this Y
+
+dwarf:
+  haste-below-y: 40            # Haste I while below this Y
+  nightvision-below-y: 30      # Night Vision while below this Y
+  ore-double-chance: 0.15
+
+halfling:
+  crop-double-chance: 0.25
+  detection-range: 10.0        # mobs will not acquire a halfling beyond this range
+
+tiefling:
+  rebuke-chance: 0.20
+  rebuke-fire-ticks: 60
+  freeze-damage-multiplier: 2.0
+  potion-heal-multiplier: 0.75
+
+vampire:
+  night-start: 13000
+  night-end: 23000
+  lifesteal-fraction: 0.20
+  sun-damage-per-tick: 1.0     # per engine tick (2s), no ignition, ever
+  food-effectiveness: 0.5      # normal food restores half
+  provoked-memory-seconds: 30  # how long a mob remembers a vampire attacked it
+  feed:
+    cooldown-seconds: 2
+    mob-hunger: 2
+    mob-saturation: 2.0
+    player-hunger: 2
+    player-saturation: 2.0
+    enderman-blink-min-range: 2.0  # drinking enderman blood blinks the vampire 2-4 blocks
+    enderman-blink-max-range: 4.0
+    enderman-blink-attempts: 8     # safe-spot tries before the blink fizzles
+  spell:
+    cooldown-seconds: 90
+    duration-seconds: 30
+    pool: [ZOMBIE, HUSK, DROWNED, ZOMBIE_VILLAGER, SKELETON, STRAY, SPIDER, CAVE_SPIDER, WITCH, PILLAGER]
+
+merfolk:
+  dry-out-seconds: 300         # 5 minutes out of water before Weakness + Slowness
+
+demon:
+  water-damage-per-tick: 1.0   # per engine tick (2s) in water or rain
+  splash-water-damage: 3.0
+  ignite-ticks: 60             # melee hits set targets on fire for this long
+
+aarakocra:
+  weakness-below-y: 20
+  flight-seconds-per-food: 3   # flying drains 1 food roughly this often
+  flight-min-food: 2           # at or below this food level, flight is refused
+
+treant:
+  photosynthesis-seconds-per-food: 8
+  verdant-radius: 8            # Verdant Presence: crops/plants grow faster nearby
+  verdant-blocks-per-tick: 3   # growth advancements per treant per engine tick
+
+spells:
+  human:
+    cooldown-seconds: 90
+    heal: 6.0
+    speed-seconds: 10
+  elf:
+    cooldown-seconds: 60
+    range: 12.0
+    root-seconds: 3
+  dwarf:
+    cooldown-seconds: 90
+    duration-seconds: 6
+  orc:
+    cooldown-seconds: 90
+    duration-seconds: 8
+    ally-radius: 8.0
+  halfling:
+    cooldown-seconds: 75
+    duration-seconds: 6
+  tiefling:
+    cooldown-seconds: 75
+    radius: 5.0
+    damage: 4.0
+    fire-ticks: 100
+  merfolk:
+    cooldown-seconds: 60
+    radius: 6.0
+    knockback: 1.3
+    slow-seconds: 4
+  demon:
+    cooldown-seconds: 60
+    range: 10.0
+    ignite-radius: 3.0
+    ignite-ticks: 60
+  aarakocra:
+    cooldown-seconds: 45
+    window-seconds: 3
+    damage-multiplier: 2.0
+    knockback: 1.5
+  treant:
+    cooldown-seconds: 75
+    radius: 6.0
+    heal: 4.0
+    bonemeal-limit: 48

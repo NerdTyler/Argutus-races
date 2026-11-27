@@ -1,0 +1,19 @@
+# Build artifacts
+target/
+*.jar
+
+# Staged deploy artifacts
+staged-*/
+
+# Live server data (plugin defaults live in src/main/resources; these do not)
+players/
+userdata/
+
+# GitHub snapshot-sync records
+*.muse-github-snapshot-sync.json
+*.muse-github-snapshot-sync.json.tmp-*
+
+# Misc
+.idea/
+*.iml
+.DS_Store
