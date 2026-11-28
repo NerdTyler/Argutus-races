@@ -434,9 +434,14 @@ public class SpellManager implements Listener {
     }
 
     private LivingEntity pickTarget(Player vampire, LivingEntity thrall) {
+        // The look-ray filter excludes the vampire, other thralls, and any
+        // member of the vampire's faction (Tyler, 2026-11-28) — a vampire
+        // staring straight at a faction mate gets no target lock on them.
         RayTraceResult hit = vampire.getWorld().rayTraceEntities(
                 vampire.getEyeLocation(), vampire.getLocation().getDirection(), 24.0, 0.5,
-                e -> e instanceof LivingEntity && !e.getUniqueId().equals(vampire.getUniqueId()) && !isThrall(e));
+                e -> e instanceof LivingEntity && !e.getUniqueId().equals(vampire.getUniqueId()) && !isThrall(e)
+                        && !(e instanceof Player target
+                             && plugin.getFactionsHook().sameFaction(vampire.getUniqueId(), target.getUniqueId())));
         if (hit != null && hit.getHitEntity() instanceof LivingEntity living) return living;
         LivingEntity best = null;
         double bestDist = 12 * 12;
@@ -473,6 +478,14 @@ public class SpellManager implements Listener {
             if (entity instanceof Mob mob) {
                 Player owner = Bukkit.getPlayer(info.owner);
                 LivingEntity target = mob.getTarget();
+                // Live faction check: a target who has become the owner's
+                // faction mate since acquisition (or was acquired before
+                // the guard) is dropped at once, then retargeted below.
+                if (target instanceof Player targetPlayer
+                        && plugin.getFactionsHook().sameFaction(info.owner, targetPlayer.getUniqueId())) {
+                    mob.setTarget(null);
+                    target = null;
+                }
                 if (target == null || target.isDead()) {
                     if (owner != null) {
                         LivingEntity next = pickTarget(owner, mob);

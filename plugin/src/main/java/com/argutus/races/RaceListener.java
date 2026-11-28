@@ -8,6 +8,7 @@ import org.bukkit.GameMode;
 import org.bukkit.Material;
 import org.bukkit.Particle;
 import org.bukkit.Sound;
+import org.bukkit.entity.AreaEffectCloud;
 import org.bukkit.entity.ArmorStand;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.LivingEntity;
@@ -19,6 +20,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.entity.AreaEffectCloudApplyEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityDeathEvent;
@@ -247,10 +249,12 @@ public class RaceListener implements Listener {
         if (!(event.getTarget() instanceof Player player)) return;
         Entity entity = event.getEntity();
 
-        // A thrall never targets its owner.
+        // A thrall never targets its owner, nor any member of its owner's
+        // faction (Tyler, 2026-11-28). Faction membership is read live at
+        // event time, so a mid-summon faction change is honoured.
         UUID thrallOwner = plugin.getSpellManager().getThrallOwner(entity);
         if (thrallOwner != null) {
-            if (player.getUniqueId().equals(thrallOwner)) {
+            if (thrallProtected(thrallOwner, player)) {
                 event.setCancelled(true);
                 event.setTarget(null);
             }
@@ -278,6 +282,21 @@ public class RaceListener implements Listener {
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onDamage(EntityDamageEvent event) {
+        // Thrall friendly-fire backstop: targeting rules keep a thrall off
+        // its owner and his faction, but projectiles and splash already in
+        // flight bypass targeting — cancel thrall-sourced damage to them.
+        if (event instanceof EntityDamageByEntityEvent thrallHit
+                && event.getEntity() instanceof Player hurt) {
+            Entity source = thrallSource(thrallHit.getDamager());
+            if (source != null) {
+                UUID owner = plugin.getSpellManager().getThrallOwner(source);
+                if (owner != null && thrallProtected(owner, hurt)) {
+                    event.setCancelled(true);
+                    return;
+                }
+            }
+        }
+
         var cfg = plugin.getConfig();
         EntityDamageEvent.DamageCause cause = event.getCause();
 
@@ -657,6 +676,20 @@ public class RaceListener implements Listener {
 
     @EventHandler(ignoreCancelled = true)
     public void onSplash(PotionSplashEvent event) {
+        // A thrall witch's splash must not dose its owner or his faction:
+        // zero the intensity for protected players before anything else
+        // reads the splash (the damage backstop cannot see potion effects).
+        if (event.getPotion().getShooter() instanceof Entity shooter) {
+            UUID owner = plugin.getSpellManager().getThrallOwner(shooter);
+            if (owner != null) {
+                for (LivingEntity affected : event.getAffectedEntities()) {
+                    if (affected instanceof Player player && thrallProtected(owner, player)) {
+                        event.setIntensity(player, 0.0);
+                    }
+                }
+            }
+        }
+
         ItemStack item = event.getPotion().getItem();
         boolean isWater = false;
         if (item.getItemMeta() instanceof PotionMeta meta) {
@@ -678,6 +711,41 @@ public class RaceListener implements Listener {
     }
 
     // ---------------------------------------------------------------- thrall
+
+    /** Owner + faction-mate test shared by every thrall guard. */
+    private boolean thrallProtected(UUID thrallOwner, Player player) {
+        return player.getUniqueId().equals(thrallOwner)
+                || plugin.getFactionsHook().sameFaction(thrallOwner, player.getUniqueId());
+    }
+
+    /**
+     * The thrall behind a damage source, if any: the thrall itself, a
+     * projectile it fired, or an effect cloud it created. Null otherwise.
+     */
+    private Entity thrallSource(Entity damager) {
+        if (damager == null) return null;
+        if (plugin.getSpellManager().isThrall(damager)) return damager;
+        if (damager instanceof Projectile projectile
+                && projectile.getShooter() instanceof Entity shooter
+                && plugin.getSpellManager().isThrall(shooter)) {
+            return shooter;
+        }
+        if (damager instanceof AreaEffectCloud cloud
+                && cloud.getSource() instanceof Entity source
+                && plugin.getSpellManager().isThrall(source)) {
+            return source;
+        }
+        return null;
+    }
+
+    /** A thrall-sourced lingering cloud never applies its effect to the owner's faction. */
+    @EventHandler(ignoreCancelled = true)
+    public void onThrallCloud(AreaEffectCloudApplyEvent event) {
+        if (!(event.getEntity().getSource() instanceof Entity source)) return;
+        UUID owner = plugin.getSpellManager().getThrallOwner(source);
+        if (owner == null) return;
+        event.getAffectedEntities().removeIf(e -> e instanceof Player player && thrallProtected(owner, player));
+    }
 
     @EventHandler
     public void onThrallDeath(EntityDeathEvent event) {
