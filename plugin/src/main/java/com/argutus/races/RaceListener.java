@@ -467,6 +467,12 @@ public class RaceListener implements Listener {
             satGain = (float) cfg.getDouble("vampire.feed.mob-saturation", 2.0);
         }
 
+        // DOOR 3 — ACCIDENTAL TRANSMISSION: this feeding may turn the
+        // victim. Rolled BEFORE the exposure is recorded (prior count is
+        // the accumulation input); the feeding itself is recorded either
+        // way — blessed or not, turned or not, it was suffered.
+        maybeAccidentalTurning(player, target);
+
         feedCooldowns.put(player.getUniqueId(), now);
         player.setFoodLevel(Math.min(20, player.getFoodLevel() + gain));
         player.setSaturation(Math.min(player.getFoodLevel(), player.getSaturation() + satGain));
@@ -488,6 +494,74 @@ public class RaceListener implements Listener {
         // Enderman blood is unstable: a successful drink blinks the vampire.
         if (target.getType() == org.bukkit.entity.EntityType.ENDERMAN) {
             endermanBlink(player);
+        }
+    }
+
+    /**
+     * DOOR 3 (SPEC, Tyler 2026-11-27 21:13/21:14): after a successful drink
+     * from a PLAYER or CITIZEN victim, roll the accident. Players are fully
+     * exposed exactly as citizens — same chance, same accumulation, same
+     * survival rule, same staged onset, same ACCIDENTAL marker; there is no
+     * player-protection branch. Consent is never consulted (it governs
+     * Door 2 only). The FEEDER IS NEVER NOTIFIED: they may never know.
+     * A live Faith blessing (FaithHook seam, Faith-owned state) makes the
+     * chance 0. Plain mobs carry no race record and cannot turn.
+     */
+    private void maybeAccidentalTurning(Player feeder, LivingEntity target) {
+        var cfg = plugin.getConfig();
+        RaceManager manager = manager();
+        long now = System.currentTimeMillis();
+        if (target instanceof Player victim) {
+            if (manager.isVampire(victim) || manager.onsetOf(victim.getUniqueId()) != null) {
+                manager.recordExposure(victim.getUniqueId(), now);
+                return;
+            }
+            int prior = manager.exposureCount(victim.getUniqueId());
+            boolean blessed = plugin.getFaithHook().isBlessed(victim.getUniqueId());
+            boolean survived = SubraceLogic.victimSurvives(victim.isDead(), victim.getHealth());
+            boolean turns = SubraceLogic.accidentalTurnOccurs(random.nextDouble(),
+                    cfg.getDouble("subrace.accidental-chance", 0.02), prior,
+                    cfg.getDouble("subrace.accidental-accumulation-step", 0.5),
+                    blessed, false, survived);
+            manager.recordExposure(victim.getUniqueId(), now);
+            if (turns && manager.beginOnset(victim.getUniqueId(), feeder.getUniqueId())) {
+                // The victim feels the sickness take root; the feeder hears nothing.
+                victim.sendMessage(Component.text(
+                        "A cold wrongness settles under your skin where the fangs were. "
+                                + "Something has taken root. (/race status)", NamedTextColor.DARK_RED));
+                plugin.getAnnalsHook().record("ACCIDENTAL_TURNING_ONSET",
+                        "An accidental infection took root in " + victim.getName()
+                                + " at a feeding (sire recorded, ACCIDENTAL).");
+            }
+            return;
+        }
+        // Citizen victim (ArgutusNpcs entity): same law, NPCs-record identity.
+        UUID citizenId = plugin.getNpcsHook().citizenIdOf(target);
+        if (citizenId == null) return;
+        var citizen = plugin.getNpcsHook().citizen(citizenId);
+        if (citizen == null || !citizen.alive() || !citizen.isCitizen()) return;
+        if (citizen.alreadyVampire() || manager.citizenOnsetOf(citizenId) != null) {
+            manager.recordCitizenExposure(citizenId, now);
+            return;
+        }
+        int prior = manager.citizenExposureCount(citizenId);
+        boolean blessed = plugin.getFaithHook().isBlessed(citizenId);
+        boolean survived = SubraceLogic.victimSurvives(target.isDead(), target.getHealth());
+        boolean turns = SubraceLogic.accidentalTurnOccurs(random.nextDouble(),
+                cfg.getDouble("subrace.accidental-chance", 0.02), prior,
+                cfg.getDouble("subrace.accidental-accumulation-step", 0.5),
+                blessed, false, survived);
+        manager.recordCitizenExposure(citizenId, now);
+        if (turns) {
+            manager.beginCitizenOnset(citizenId, feeder.getUniqueId());
+        }
+    }
+
+    /** Door 3 survival rule, continued: dying during onset cancels the turning. */
+    @EventHandler
+    public void onVictimDeath(EntityDeathEvent event) {
+        if (event.getEntity() instanceof Player victim) {
+            manager().cancelOnsetOnDeath(victim.getUniqueId());
         }
     }
 

@@ -227,13 +227,84 @@ SIRE-PROGENY links are RECORDED (who turned whom, when; Annals
 entries for notable turnings; progeny counts are public data
 in the race view). SPREAD SHAPE: NO passive/aura infection —
 vampirism moves only by deliberate turning (plus selection and
-the mod hook). A town "going vampire" is always somebody's
-campaign: politics, not weather. GRANT HOOK: subrace grants
+the mod hook) — and, since Tyler's 21:13 ruling, by ACCIDENT
+at the feeding (Door 3, below). A town "going vampire" is
+still never weather: it is somebody's campaign, or somebody's
+carelessness. GRANT HOOK: subrace grants
 fire through ONE pluggable event any system may call (the
 hybrid's Vampirism mod among them — the mod bridge itself is
 not built this pass). Criminalizing the subrace itself is a
 Justice status-offense hook where a constitution allows status
 crimes (Justice slot).
+DOOR 3 — ACCIDENTAL TRANSMISSION (Tyler 2026-11-27 21:13:
+"give vampires the ability to spread vampirism accidentally
+through sucking blood"; player exposure corrected 21:14).
+THE ACCIDENT: when a vampire FEEDS on a victim (the blood
+feeding act above — citizens and players alike), there is a
+chance the victim is turned: no consent asked, no intent
+required, and the feeder may never know it happened. Chance
+per feeding is a config DESIGN DEFAULT
+(`subrace.accidental-chance`, default 0.02); risk ACCUMULATES
+— each victim carries an exposure count of feedings suffered
+inside a rolling window (`subrace.accidental-window-days`,
+default 7), and the effective chance scales with that count
+(default shape: base chance × (1 + 0.5 × prior feedings in
+window)) — a vampire who feeds on the same throat nightly is
+running a turning campaign whether he means to or not.
+SURVIVAL REQUIREMENT: a victim drained to death does NOT
+turn — turning requires surviving the feeding; the dead are
+just dead. ONSET IS STAGED, not instant: the turned victim
+passes through onset stages over days (DESIGN DEFAULT 3
+stages, one per day — the same staged shape as Faith's
+relapse ladder, §F13.7, cited for consistency) before the
+subrace completes; inside the onset window the infection is
+a FRESH infection for cure purposes (the cure section's
+shrine-tier rule applies). LINEAGE HONESTY: the sire record
+names the feeder with an **ACCIDENTAL** marker, distinct
+from consent-turned lineage — the record tells the truth
+even when the sire cannot. CONSENT, RE-SCOPED (Tyler
+2026-11-27 21:14): the consent law governs DELIBERATE
+turning (Door 2) only. An accident is an accident — **players
+are fully exposed exactly as citizens are**: same chance,
+same accumulation, same survival rule, same staged onset,
+same ACCIDENTAL marker. (An earlier protective draft —
+players carrying a fading exposure/taint state instead —
+was killed by Tyler within the minute: "feeding on players
+should be just as dangerous.") Feeding on a player remains
+what it always was, a harm act; now it is a dangerous one.
+INTERACTIONS, briefly: SUBRACE UNITY applies on completion
+(the effective race flips to Vampire; ethnostate, migration
+and recruitment consequences follow the existing rules); the
+Faith cure, the confirmation pilgrimage and the R49 relapse
+machinery apply to the accidentally turned exactly as to any
+cured vampire; deliberate-turning consent law is NOT violated
+by an accident — but a faction law code COULD treat reckless
+feeding as an offense (the Justice status-offense hook
+above); that is a note, not a build.
+THE BLESSING — the defense (Tyler 2026-11-27 21:14: "they
+should be able to get blessings to prevent the sickness from
+even taking root"). A person may receive a BLESSING at a
+temple: an officiated FAITH rite (Faith-owned — priest desk
+or a player of the faith with the role, the cure rite's
+officiant pattern, cited) that prevents accidental vampirism
+from taking root AT ALL while it holds — transmission chance
+against a blessed victim is 0. The feeding itself still
+happens and still harms exactly as feeding does; the blessing
+stops the sickness, not the bite. The rite is administered to
+whoever presents at a temple — players as Tyler framed it,
+citizens likewise (a temple town can bless its own people;
+citizen uptake rides disposition/faith, not further design).
+Cost follows Faith's existing rite patterns: an offering paid
+INTO the temple economy, cure-rite rails, priced as
+maintenance rather than rescue (DESIGN DEFAULT: a standard
+rite offering, `subrace.blessing-offering`). Duration is a
+DESIGN DEFAULT (`subrace.blessing-days`, default 30),
+renewable at any temple of a willing faith before expiry —
+renewal resets the clock; a lapsed blessing is simply gone,
+and feedings after the lapse roll at full risk. The strategic
+shape, in one line: the blessing is the civilized defense —
+settlements with temples protect their people, and the
+unblessed take their chances.
 CURE — REVERSIBLE IS LAW (Tyler: "allow for vampirism to be
 reversed somehow"). ASYMMETRY: the base RACE pick stays
 permanent under the standing rule; only the subrace OVERLAY is
@@ -287,7 +358,19 @@ suffices; an ancient vampire's cure is a major undertaking
 with failure chance and partial effects — never death); the
 SIRE LINE keeps the history (cured is a status in the lineage
 record, not an erasure — the Annals keep who was what); the
-cured may be RE-TURNED later (each turning recorded). Citizens
+cured may be RE-TURNED later (each turning recorded).
+R49 RECONCILIATION (Tyler 2026-11-27, ruling pass 2, as amended
+21:12 — implementation note added with the Door 3 build, Races
+1.4.0): the cure is PROVISIONAL until the confirmation
+pilgrimage (FAITH-SPEC section F13.7) seals it. An unconfirmed
+cure relapses in stages back to full vampirism; only a fresh
+cure restarts the cycle. This REPLACES any older "the cure is
+final / vampirism never returns" reading — that invariant is
+dead wherever it appears (spec, config, code comments, player
+text), and the Door 3 build reconciled every occurrence in the
+Races tree to the provisional wording. The accidentally turned
+(Door 3) are under the identical cure/confirmation/relapse
+machinery — no separate track. Citizens
 are curable by the same routes (their disposition/faith decides
 willingness — an Undeath-faith citizen refuses the cart to the
 temple). FORCED CURING: never on a player without consent

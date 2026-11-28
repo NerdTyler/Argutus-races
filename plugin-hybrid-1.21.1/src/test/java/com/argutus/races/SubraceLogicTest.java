@@ -156,7 +156,9 @@ class SubraceLogicTest {
     @Test
     void noPassiveSpreadGrantPathExists() {
         var values = SubraceLogic.GrantSource.values();
-        assertEquals(5, values.length);
+        // 6 doors: the original five + ACCIDENTAL_FEEDING (Door 3). The
+        // accident is feeding-triggered, NOT passive/aura/contact spread.
+        assertEquals(6, values.length);
         for (var v : values) {
             String n = v.name();
             assertFalse(n.contains("PASSIVE") || n.contains("AURA") || n.contains("CONTACT")
@@ -165,5 +167,85 @@ class SubraceLogicTest {
         assertNotNull(SubraceLogic.GrantSource.valueOf("SELECTION"));
         assertNotNull(SubraceLogic.GrantSource.valueOf("TURNING"));
         assertNotNull(SubraceLogic.GrantSource.valueOf("MOD_HOOK"));
+    }
+
+    // ------------------------------------------------ door 3: the accident
+
+    @Test
+    void accidentalChanceAccumulatesPerPriorFeeding() {
+        // DESIGN DEFAULT shape: base x (1 + 0.5 x prior feedings in window).
+        assertEquals(0.02, SubraceLogic.accidentalChance(0.02, 0, 0.5), 1e-9);
+        assertEquals(0.03, SubraceLogic.accidentalChance(0.02, 1, 0.5), 1e-9);
+        assertEquals(0.04, SubraceLogic.accidentalChance(0.02, 2, 0.5), 1e-9);
+        assertEquals(0.10, SubraceLogic.accidentalChance(0.02, 8, 0.5), 1e-9);
+        // Clamps: never negative, never above 1, negative priors read as 0.
+        assertEquals(0.02, SubraceLogic.accidentalChance(0.02, -3, 0.5), 1e-9);
+        assertEquals(1.0, SubraceLogic.accidentalChance(0.9, 50, 0.5), 1e-9);
+        assertEquals(0.0, SubraceLogic.accidentalChance(0.0, 5, 0.5), 1e-9);
+    }
+
+    @Test
+    void accidentalWindowCountsOnlyFeedingsInsideIt() {
+        long now = 10L * 86_400_000L;
+        long window = 7L * 86_400_000L;
+        var times = java.util.List.of(now - 1_000L, now - 3L * 86_400_000L,
+                now - 7L * 86_400_000L, now - 8L * 86_400_000L, now + 5_000L);
+        // Inside: 1s ago and 3d ago. Out: exactly at the cutoff, 8d ago, future.
+        assertEquals(2, SubraceLogic.countFeedingsInWindow(times, now, window));
+        assertEquals(0, SubraceLogic.countFeedingsInWindow(null, now, window));
+        assertEquals(0, SubraceLogic.countFeedingsInWindow(java.util.List.of(), now, window));
+    }
+
+    @Test
+    void survivalRequirementTheDeadDoNotTurn() {
+        assertTrue(SubraceLogic.victimSurvives(false, 10.0));
+        assertFalse(SubraceLogic.victimSurvives(true, 10.0));   // drained to death
+        assertFalse(SubraceLogic.victimSurvives(false, 0.0));   // no health left
+        // Even a guaranteed roll cannot turn a dead victim.
+        assertFalse(SubraceLogic.accidentalTurnOccurs(0.0, 0.02, 0, 0.5, false, false, false));
+        assertTrue(SubraceLogic.accidentalTurnOccurs(0.0, 0.02, 0, 0.5, false, false, true));
+    }
+
+    @Test
+    void blessingGateMakesTransmissionChanceZero() {
+        // A live Faith blessing stops the sickness at ANY accumulation.
+        assertFalse(SubraceLogic.accidentalTurnOccurs(0.0, 0.02, 0, 0.5, true, false, true));
+        assertFalse(SubraceLogic.accidentalTurnOccurs(0.0, 0.02, 100, 0.5, true, false, true));
+        // Unblessed, the same rolls turn.
+        assertTrue(SubraceLogic.accidentalTurnOccurs(0.0, 0.02, 100, 0.5, false, false, true));
+    }
+
+    @Test
+    void accidentalRollUsesAccumulatedChance() {
+        // Roll 0.025: misses at 0 priors (chance 0.02), hits at 1 prior (chance 0.03).
+        assertFalse(SubraceLogic.accidentalTurnOccurs(0.025, 0.02, 0, 0.5, false, false, true));
+        assertTrue(SubraceLogic.accidentalTurnOccurs(0.025, 0.02, 1, 0.5, false, false, true));
+        // Already a vampire: never re-rolls.
+        assertFalse(SubraceLogic.accidentalTurnOccurs(0.0, 0.02, 0, 0.5, false, true, true));
+    }
+
+    @Test
+    void stagedOnsetAdvancesOneStagePerDayAndCompletes() {
+        long start = 2_000_000_000L;
+        long day = 86_400_000L;
+        assertEquals(0, SubraceLogic.onsetStage(start, start, 3, day));
+        assertEquals(0, SubraceLogic.onsetStage(start, start + day - 1, 3, day));
+        assertEquals(1, SubraceLogic.onsetStage(start, start + day, 3, day));
+        assertEquals(2, SubraceLogic.onsetStage(start, start + 2 * day, 3, day));
+        assertFalse(SubraceLogic.onsetComplete(start, start + 3 * day - 1, 3, day));
+        assertTrue(SubraceLogic.onsetComplete(start, start + 3 * day, 3, day));
+        assertEquals(3, SubraceLogic.onsetStage(start, start + 30 * day, 3, day)); // clamped
+        assertEquals(start + 3 * day, SubraceLogic.onsetCompletesAt(start, 3, day));
+        // Inside onset = fresh infection for cure tiering; after, established.
+        assertTrue(SubraceLogic.freshInfection(start, start + day, 3, day));
+        assertFalse(SubraceLogic.freshInfection(start, start + 3 * day, 3, day));
+    }
+
+    @Test
+    void accidentalLineageMarkerIsDistinct() {
+        // The marker lives on the lineage record (RaceManager.LineageEntry.accidental,
+        // persisted as lineage.<uuid>.accidental); the grant source is its own door.
+        assertNotNull(SubraceLogic.GrantSource.valueOf("ACCIDENTAL_FEEDING"));
+        assertNotEquals(SubraceLogic.GrantSource.TURNING, SubraceLogic.GrantSource.ACCIDENTAL_FEEDING);
     }
 }

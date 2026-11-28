@@ -16,10 +16,13 @@ public final class SubraceLogic {
      * The ONLY doors through which a subrace may be granted. There is
      * deliberately no PASSIVE / AURA / CONTACT value: vampirism never
      * spreads on its own (SPEC: no passive spread — a town "going vampire"
-     * is always somebody's campaign). The no-passive-spread invariant test
-     * asserts this enum never grows such a value.
+     * is always somebody's campaign, or — Door 3 — somebody's carelessness
+     * at the feeding). ACCIDENTAL_FEEDING is NOT a passive door: it fires
+     * only inside the deliberate blood-feeding act, on a per-feeding roll.
+     * The no-passive-spread invariant test asserts this enum never grows a
+     * passive/aura/contact value.
      */
-    public enum GrantSource { SELECTION, TURNING, MOD_HOOK, ADMIN, MIGRATION }
+    public enum GrantSource { SELECTION, TURNING, MOD_HOOK, ADMIN, MIGRATION, ACCIDENTAL_FEEDING }
 
     /** What load-time migration does with a legacy standalone-VAMPIRE record. */
     public enum MigrationAction { NONE, TYLER_CURSED_TREANT, PROMPT_BASE_CHOICE }
@@ -147,6 +150,92 @@ public final class SubraceLogic {
         if (r < refuseCutoff) return Disposition.REFUSE;
         if (r < fleeCutoff) return Disposition.FLEE;
         return Disposition.REPORT;
+    }
+
+    // ------------------------------------------- door 3: the accident
+
+    /**
+     * DOOR 3 — ACCIDENTAL TRANSMISSION (Tyler 2026-11-27 21:13/21:14).
+     * Effective chance for one feeding: base x (1 + step x prior feedings
+     * the victim suffered inside the rolling window). DESIGN DEFAULTS:
+     * base 0.02, step 0.5, window 7 days — all config, never hardcoded at
+     * call sites. Players are exposed EXACTLY as citizens (Tyler flipped
+     * the protective draft within the minute): there is deliberately no
+     * player-protection / taint branch anywhere in this math.
+     */
+    public static double accidentalChance(double baseChance, int priorFeedingsInWindow,
+                                          double accumulationStep) {
+        double base = Math.max(0.0, Math.min(1.0, baseChance));
+        int prior = Math.max(0, priorFeedingsInWindow);
+        double step = Math.max(0.0, accumulationStep);
+        return Math.max(0.0, Math.min(1.0, base * (1.0 + step * prior)));
+    }
+
+    /** Feedings suffered inside the rolling window (timestamps strictly after the cutoff). */
+    public static int countFeedingsInWindow(java.util.List<Long> feedingTimes, long nowMillis,
+                                            long windowMillis) {
+        if (feedingTimes == null) return 0;
+        long cutoff = nowMillis - Math.max(0L, windowMillis);
+        int n = 0;
+        for (Long ts : feedingTimes) {
+            if (ts != null && ts > cutoff && ts <= nowMillis) n++;
+        }
+        return n;
+    }
+
+    /** SURVIVAL REQUIREMENT: a victim drained to death does NOT turn — the dead are just dead. */
+    public static boolean victimSurvives(boolean dead, double healthAfterFeeding) {
+        return !dead && healthAfterFeeding > 0.0;
+    }
+
+    /**
+     * The one accidental-turn decision. The BLESSING gate comes first: a
+     * victim holding a live Faith blessing (ArgutusFaith-owned state, read
+     * through FaithHook) has transmission chance 0 — the blessing stops
+     * the sickness, never the bite. Already-vampire victims and the dead
+     * never roll. Consent is NOT consulted: consent governs Door 2 only.
+     */
+    public static boolean accidentalTurnOccurs(double roll, double baseChance,
+                                               int priorFeedingsInWindow, double accumulationStep,
+                                               boolean blessed, boolean alreadyVampire,
+                                               boolean survived) {
+        if (blessed || alreadyVampire || !survived) return false;
+        double r = Math.max(0.0, Math.min(1.0, roll));
+        return r < accidentalChance(baseChance, priorFeedingsInWindow, accumulationStep);
+    }
+
+    // ------------------------------------------------- staged onset
+
+    /**
+     * STAGED ONSET (Door 3): the accidentally turned pass through onset
+     * stages — DESIGN DEFAULT 3 stages, one per day, the same staged shape
+     * as Faith's relapse ladder (FAITH-SPEC section F13.7). Stage boundaries
+     * fall on the daily cycle (04:00 America/Detroit house pattern): the
+     * onset clock starts at the feeding, each stage is one stage-day long.
+     * Returns stages COMPLETED so far, clamped to [0, stages].
+     */
+    public static int onsetStage(long onsetStartMillis, long nowMillis, int stages, long stageMillis) {
+        int total = Math.max(1, stages);
+        if (nowMillis <= onsetStartMillis) return 0;
+        long per = Math.max(1L, stageMillis);
+        long done = (nowMillis - onsetStartMillis) / per;
+        return (int) Math.min(total, done);
+    }
+
+    public static boolean onsetComplete(long onsetStartMillis, long nowMillis, int stages, long stageMillis) {
+        return onsetStage(onsetStartMillis, nowMillis, stages, stageMillis) >= Math.max(1, stages);
+    }
+
+    public static long onsetCompletesAt(long onsetStartMillis, int stages, long stageMillis) {
+        return onsetStartMillis + Math.max(1, stages) * Math.max(1L, stageMillis);
+    }
+
+    /**
+     * Inside the onset window the infection is a FRESH infection for cure
+     * purposes (the cure chapter's shrine-tier rule applies).
+     */
+    public static boolean freshInfection(long onsetStartMillis, long nowMillis, int stages, long stageMillis) {
+        return onsetStartMillis > 0 && !onsetComplete(onsetStartMillis, nowMillis, stages, stageMillis);
     }
 
     // ------------------------------------------------------------- migration

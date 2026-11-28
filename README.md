@@ -18,8 +18,8 @@ Highlights:
 
 ## Versions
 
-- **1.2.0** — Paper 26.3 build (`plugin/`)
-- **1.2.0-hybrid1** — hybrid 1.21.1 build (`plugin-hybrid-1.21.1/`), for the
+- **1.4.0** — Paper 26.3 build (`plugin/`): Door 3 accidental transmission
+- **1.4.0-hybrid1** — hybrid 1.21.1 build (`plugin-hybrid-1.21.1/`), for the
   Youer (NeoForge + Bukkit) server.
 
 ## Building

@@ -152,6 +152,8 @@ public class MenuManager implements Listener {
             lore.add("- Sun burns you; beds refuse you; blood feeds you.");
             lore.add("- It lifts ONLY by a faith rite at a church");
             lore.add("  (requires ArgutusFaith) — there is no other cure.");
+            lore.add("- A cure is PROVISIONAL until a confirmation");
+            lore.add("  pilgrimage seals it (R49) — unconfirmed, it relapses.");
             String variant = SubraceLogic.bespokeVariant(race.name(), subrace.name());
             if (variant != null) {
                 lore.add("- This pairing is a bespoke variant: "
@@ -190,7 +192,8 @@ public class MenuManager implements Listener {
                 "- After one turning period you carry the Vampire subrace.",
                 "- Summon Thrall REPLACES your signature active while carried.",
                 "- Sun burns you; beds refuse you; blood feeds you.",
-                "- It lifts ONLY by a faith rite at a church.",
+                "- It lifts ONLY by a faith rite at a church — and that",
+                "- cure stays provisional until a confirmation pilgrimage seals it.",
                 "- Your sire is recorded in your lineage forever.",
                 "",
                 "Refusing costs nothing and is never punished.");
@@ -200,6 +203,86 @@ public class MenuManager implements Listener {
                 Component.text("ACCEPT", NamedTextColor.GREEN), List.of("Begin the turning")));
         inv.setItem(15, makeItem(Material.REDSTONE_BLOCK,
                 Component.text("REFUSE", NamedTextColor.RED), List.of("Walk away, unchanged")));
+        player.openInventory(inv);
+    }
+
+    // ------------------------------------------------------------ race hub
+
+    public static final class HubHolder implements InventoryHolder {
+        @Override public Inventory getInventory() { return null; }
+    }
+
+    /**
+     * The race HUB (Interface Law GUI surface): the same identity / onset /
+     * exposure / blessing / lineage data as /race status, controller-
+     * navigable as a chest inventory. Display only — no state changes here.
+     */
+    public void openHub(Player player) {
+        RaceManager manager = plugin.getRaceManager();
+        UUID uuid = player.getUniqueId();
+        Inventory inv = Bukkit.createInventory(new HubHolder(), 27,
+                Component.text("Race Hub — " + manager.displayNameOf(uuid), NamedTextColor.DARK_PURPLE));
+        ItemStack glass = makeItem(Material.GRAY_STAINED_GLASS_PANE, Component.text(""), List.of());
+        for (int i = 0; i < 27; i++) inv.setItem(i, glass);
+
+        inv.setItem(10, makeItem(Material.NAME_TAG,
+                Component.text("Identity: " + manager.displayNameOf(uuid), manager.colorOf(uuid)),
+                List.of("Base race: " + (manager.getRace(player) == null ? "none"
+                                : manager.getRace(player).getDisplayName()),
+                        "Effective race (Subrace Unity): " + (manager.getEffectiveRace(uuid) == null ? "—"
+                                : manager.getEffectiveRace(uuid).getDisplayName()),
+                        "Signature active: " + manager.spellNameOf(uuid))));
+
+        RaceManager.OnsetState onset = manager.onsetOf(uuid);
+        List<String> onsetLore = new java.util.ArrayList<>();
+        if (onset != null) {
+            onsetLore.add("Stage " + (manager.onsetStageOf(uuid) + 1) + " of " + manager.onsetStagesCfg());
+            onsetLore.add("Fresh infection — a shrine cure still reaches it.");
+            onsetLore.add("Completion flips your effective race to Vampire.");
+        } else if (manager.isVampire(player)) {
+            onsetLore.add("Complete — the subrace is carried.");
+        } else {
+            onsetLore.add("No onset. Feedings still expose you (below).");
+        }
+        inv.setItem(12, makeItem(Material.FERMENTED_SPIDER_EYE,
+                Component.text("Accidental Onset", NamedTextColor.DARK_RED), onsetLore));
+
+        int window = plugin.getConfig().getInt("subrace.accidental-window-days", 7);
+        inv.setItem(14, makeItem(Material.REDSTONE,
+                Component.text("Feeding Exposure", NamedTextColor.RED),
+                List.of(manager.exposureCount(uuid) + " feeding(s) suffered in the last " + window + " day(s)",
+                        "Risk accumulates: each prior feeding raises the next roll.",
+                        "Players are exposed exactly as citizens are.")));
+
+        boolean blessed = plugin.getFaithHook().isBlessed(uuid);
+        long expiry = plugin.getFaithHook().blessingExpiryMillis(uuid);
+        inv.setItem(16, makeItem(Material.GOLDEN_APPLE,
+                Component.text("Faith Blessing", blessed ? NamedTextColor.AQUA : NamedTextColor.GRAY),
+                blessed ? List.of("ACTIVE — accidental vampirism cannot take root",
+                        expiry > 0 ? "Held by ArgutusFaith until " + new java.util.Date(expiry) : "Held by ArgutusFaith")
+                        : List.of("None — feedings roll at full risk.",
+                                "The defense: a blessing rite at a temple (ArgutusFaith).")));
+
+        UUID sire = manager.sireOf(uuid);
+        List<String> lineageLore = new java.util.ArrayList<>();
+        if (sire != null) {
+            var lineage = manager.lineageOf(uuid);
+            String sireName = Bukkit.getOfflinePlayer(sire).getName();
+            lineageLore.add("Sire: " + (sireName == null ? sire.toString() : sireName));
+            if (lineage != null && lineage.accidental) {
+                lineageLore.add("ACCIDENTAL — turned at a feeding;");
+                lineageLore.add("the sire may never have known.");
+            }
+            if (lineage != null && lineage.cured) {
+                lineageLore.add("Cured once — provisional until pilgrimage-confirmed (R49).");
+            }
+            lineageLore.add("Progeny turned: " + manager.progenyCount(uuid));
+        } else {
+            lineageLore.add("No sire recorded.");
+            lineageLore.add("Progeny turned: " + manager.progenyCount(uuid));
+        }
+        inv.setItem(22, makeItem(Material.BOOK,
+                Component.text("Lineage", NamedTextColor.DARK_RED), lineageLore));
         player.openInventory(inv);
     }
 
@@ -214,6 +297,8 @@ public class MenuManager implements Listener {
         } else if (event.getInventory().getHolder() instanceof ConfirmHolder holder) {
             event.setCancelled(true);
             handleConfirmClick(player, event.getRawSlot(), holder);
+        } else if (event.getInventory().getHolder() instanceof HubHolder) {
+            event.setCancelled(true);
         } else if (event.getInventory().getHolder() instanceof TurningHolder holder) {
             event.setCancelled(true);
             handleTurningClick(player, event.getRawSlot(), holder);
@@ -249,7 +334,8 @@ public class MenuManager implements Listener {
             if (holder.subrace() != null) {
                 player.sendMessage(Component.text(
                         "The Vampire subrace rides with you. Summon Thrall holds your signature slot; "
-                                + "a faith rite at a church is the only cure.", NamedTextColor.DARK_RED));
+                                + "a faith rite at a church is the only cure, provisional until pilgrimage-confirmed.",
+                        NamedTextColor.DARK_RED));
             }
         } else if (slot == 15) {
             openPickMenu(player);

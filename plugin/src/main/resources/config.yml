@@ -145,12 +145,19 @@ spells:
     bonemeal-limit: 48
 
 # ---------------------------------------------------------------
-# SUBRACES — the Vampire overlay (1.3.0).
+# SUBRACES — the Vampire overlay (1.3.0; Door 3 added in 1.4.0).
 # Vampirism is a SUBRACE carried over any base race, not a race of
-# its own. Acquisition has exactly two doors: selection, and
-# consent-based turning (players) / disposition (citizens). There
-# is NO passive spread. The cure is a FAITH RITE in ArgutusFaith:
-# if ArgutusFaith is not installed on this server, NO cure exists.
+# its own. Acquisition has THREE doors: selection, consent-based
+# turning (players) / disposition (citizens), and — Door 3 — the
+# ACCIDENT at a feeding (no consent, no intent; players exposed
+# exactly as citizens). There is NO passive/aura spread: the
+# accident fires only inside the deliberate feeding act.
+# The cure is a FAITH RITE in ArgutusFaith: if ArgutusFaith is
+# not installed on this server, NO cure exists. RECONCILED WITH
+# R49: a cure is PROVISIONAL until the confirmation pilgrimage
+# seals it — an unconfirmed cure relapses in stages back to full
+# vampirism (FAITH-SPEC F13.7). No cure is ever "final" on the
+# rite alone; older text saying so is superseded.
 # ---------------------------------------------------------------
 subrace:
   turning:
@@ -173,6 +180,31 @@ subrace:
     # (partial effect only; the curse itself never lifts on a failure).
     sun-soften-minutes: 60
     sun-soften-factor: 0.5
+    # R49 reconciliation: the rite's lift is PROVISIONAL until Faith's
+    # confirmation pilgrimage confirms it (deadline + staged relapse
+    # are Faith-owned: pilgrimage.confirmation-deadline-days etc.).
+  # ---------------------------------------------------------------
+  # DOOR 3 — ACCIDENTAL TRANSMISSION (Tyler 2026-11-27 21:13/21:14).
+  # Per-feeding chance the victim turns. Consent governs Door 2 ONLY;
+  # players are fully exposed exactly as citizens (no protection).
+  accidental-chance: 0.02
+  # Rolling window (days) over which suffered feedings accumulate.
+  accidental-window-days: 7
+  # Effective chance = accidental-chance x (1 + step x prior feedings
+  # suffered inside the window). DESIGN DEFAULT shape step: 0.5.
+  accidental-accumulation-step: 0.5
+  # STAGED ONSET: stages before the subrace completes (SUBRACE UNITY
+  # flips on completion), one stage per onset-stage-days, on the
+  # daily cycle. Inside onset the infection is FRESH for cure tiering.
+  onset-stages: 3
+  onset-stage-days: 1
+  # THE BLESSING (defense): a Faith rite (ArgutusFaith-owned state,
+  # read via the FaithHook seam) — while it holds, transmission
+  # chance is 0. These are the cited DESIGN DEFAULTS for the rite:
+  # a standard rite offering, priced as maintenance not rescue,
+  # and its duration in days (renewable; a lapse is simply gone).
+  blessing-offering: 25
+  blessing-days: 30
 
 # BLOOD DEMON (Demon + Vampire bespoke variant): drinking blood
 # raises the blood-ward — water tolerance with a visible expiry.

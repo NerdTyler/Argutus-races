@@ -42,10 +42,18 @@ public class RaceManager {
         public final UUID sire;
         public final long when;
         public boolean cured;
+        /** Door 3: true when the feeder turned this victim BY ACCIDENT at a feeding. */
+        public final boolean accidental;
         LineageEntry(UUID sire, long when, boolean cured) {
-            this.sire = sire; this.when = when; this.cured = cured;
+            this(sire, when, cured, false);
+        }
+        LineageEntry(UUID sire, long when, boolean cured, boolean accidental) {
+            this.sire = sire; this.when = when; this.cured = cured; this.accidental = accidental;
         }
     }
+
+    /** A Door 3 accidental onset in progress: the feeder, and when the sickness took root. */
+    public record OnsetState(UUID sire, long startedAt) {}
 
     /** A race choice staged by /race select, applied by /race confirm. */
     public record StagedSelection(Race race, Subrace subrace) {}
@@ -60,6 +68,10 @@ public class RaceManager {
     private final Map<UUID, Long> vampireSince = new HashMap<>();
     private final Map<UUID, Long> wardExpiry = new HashMap<>();
     private final Map<UUID, PendingTurning> pendingTurnings = new HashMap<>();
+    private final Map<UUID, OnsetState> onsets = new HashMap<>();            // players, persisted
+    private final Map<UUID, java.util.List<Long>> exposures = new HashMap<>(); // players, persisted
+    private final Map<UUID, OnsetState> citizenOnsets = new HashMap<>();     // citizens, persisted
+    private final Map<UUID, java.util.List<Long>> citizenExposures = new HashMap<>();
     private final Map<UUID, LineageEntry> lineage = new HashMap<>();
     private final Set<UUID> pendingBaseChoice = new HashSet<>();
     private final Set<UUID> known = new HashSet<>();
@@ -102,6 +114,10 @@ public class RaceManager {
         vampireSince.clear();
         wardExpiry.clear();
         pendingTurnings.clear();
+        onsets.clear();
+        exposures.clear();
+        citizenOnsets.clear();
+        citizenExposures.clear();
         lineage.clear();
         pendingBaseChoice.clear();
         known.clear();
@@ -136,6 +152,16 @@ public class RaceManager {
                     if (data.getBoolean(base + "base-choice-pending", false)) {
                         pendingBaseChoice.add(uuid);
                     }
+                    String onsetSire = data.getString(base + "onset-sire");
+                    long onsetStart = data.getLong(base + "onset-started", 0L);
+                    if (onsetSire != null && onsetStart > 0) {
+                        try {
+                            onsets.put(uuid, new OnsetState(UUID.fromString(onsetSire), onsetStart));
+                        } catch (IllegalArgumentException ignored) {
+                        }
+                    }
+                    java.util.List<Long> exp = data.getLongList(base + "exposure-times");
+                    if (exp != null && !exp.isEmpty()) exposures.put(uuid, new ArrayList<>(exp));
                 } catch (IllegalArgumentException ignored) {
                 }
             }
@@ -147,7 +173,24 @@ public class RaceManager {
                     String base = "lineage." + key + ".";
                     UUID sire = UUID.fromString(data.getString(base + "sire", ""));
                     lineage.put(progeny, new LineageEntry(sire,
-                            data.getLong(base + "when", 0L), data.getBoolean(base + "cured", false)));
+                            data.getLong(base + "when", 0L), data.getBoolean(base + "cured", false),
+                            data.getBoolean(base + "accidental", false)));
+                } catch (IllegalArgumentException ignored) {
+                }
+            }
+        }
+        if (data.isConfigurationSection("citizen-onsets")) {
+            for (String key : data.getConfigurationSection("citizen-onsets").getKeys(false)) {
+                try {
+                    UUID cid = UUID.fromString(key);
+                    String base = "citizen-onsets." + key + ".";
+                    String sireRaw = data.getString(base + "sire");
+                    long started = data.getLong(base + "started", 0L);
+                    if (sireRaw != null && started > 0) {
+                        citizenOnsets.put(cid, new OnsetState(UUID.fromString(sireRaw), started));
+                    }
+                    java.util.List<Long> exp = data.getLongList(base + "exposure-times");
+                    if (exp != null && !exp.isEmpty()) citizenExposures.put(cid, new ArrayList<>(exp));
                 } catch (IllegalArgumentException ignored) {
                 }
             }
@@ -207,6 +250,25 @@ public class RaceManager {
             data.set(base + "turning-sire", turning == null ? null : turning.sire().toString());
             data.set(base + "turning-completes", turning == null ? null : turning.completesAt());
             data.set(base + "base-choice-pending", pendingBaseChoice.contains(uuid) ? true : null);
+            OnsetState onset = onsets.get(uuid);
+            data.set(base + "onset-sire", onset == null ? null : onset.sire().toString());
+            data.set(base + "onset-started", onset == null ? null : onset.startedAt());
+            java.util.List<Long> exp = exposures.get(uuid);
+            data.set(base + "exposure-times", exp == null || exp.isEmpty() ? null : new ArrayList<>(exp));
+        }
+        data.set("citizen-onsets", null);
+        java.util.Set<UUID> citizenKeys = new HashSet<>();
+        citizenKeys.addAll(citizenOnsets.keySet());
+        citizenKeys.addAll(citizenExposures.keySet());
+        for (UUID cid : citizenKeys) {
+            String base = "citizen-onsets." + cid + ".";
+            OnsetState onset = citizenOnsets.get(cid);
+            if (onset != null) {
+                data.set(base + "sire", onset.sire().toString());
+                data.set(base + "started", onset.startedAt());
+            }
+            java.util.List<Long> exp = citizenExposures.get(cid);
+            if (exp != null && !exp.isEmpty()) data.set(base + "exposure-times", new ArrayList<>(exp));
         }
         data.set("lineage", null);
         for (Map.Entry<UUID, LineageEntry> e : lineage.entrySet()) {
@@ -214,6 +276,7 @@ public class RaceManager {
             data.set(base + "sire", e.getValue().sire.toString());
             data.set(base + "when", e.getValue().when);
             data.set(base + "cured", e.getValue().cured);
+            data.set(base + "accidental", e.getValue().accidental ? true : null);
         }
         try {
             data.save(dataFile);
@@ -364,16 +427,28 @@ public class RaceManager {
      * SubraceLogic.GrantSource, and there is no passive-spread value in it.
      */
     public boolean grantSubrace(UUID uuid, Subrace subrace, SubraceLogic.GrantSource source, UUID sire) {
+        return grantSubrace(uuid, subrace, source, sire, false);
+    }
+
+    /**
+     * The grant door, with the Door 3 lineage marker. An ACCIDENTAL grant
+     * records the feeder as sire with accidental=true — the record tells
+     * the truth even when the sire cannot (the feeder is never notified
+     * by the accidental path; see RaceListener).
+     */
+    public boolean grantSubrace(UUID uuid, Subrace subrace, SubraceLogic.GrantSource source, UUID sire,
+                                boolean accidental) {
         if (subrace == null || subraces.containsKey(uuid)) return false;
         known.add(uuid);
         subraces.put(uuid, subrace);
         if (subrace == Subrace.VAMPIRE) {
             vampireSince.put(uuid, System.currentTimeMillis());
             if (sire != null) {
-                lineage.put(uuid, new LineageEntry(sire, System.currentTimeMillis(), false));
+                lineage.put(uuid, new LineageEntry(sire, System.currentTimeMillis(), false, accidental));
             }
         }
         pendingTurnings.remove(uuid);
+        onsets.remove(uuid);
         save();
         Bukkit.getPluginManager().callEvent(new SubraceGrantedEvent(uuid, subrace, source, sire));
         Player online = Bukkit.getPlayer(uuid);
@@ -401,10 +476,23 @@ public class RaceManager {
      * after its own checks; /race cure is the admin route). The thrall is
      * dismissed as RELEASED, the base race's signature active returns with
      * the slot, and the sire line keeps the record — cured is a status, not
-     * an erasure. Returns false when the player is not a vampire.
+     * an erasure. RECONCILED WITH R49 (FAITH-SPEC F13.7): the cure is
+     * PROVISIONAL until the confirmation pilgrimage confirms it — an
+     * unconfirmed cure can relapse in stages and restore the subrace.
+     * Nothing in Races may call a cure final; Faith owns the
+     * cured-unconfirmed / confirmed / relapse state, this method is only
+     * the subrace lift the rite (and, on full relapse, Faith's re-grant)
+     * drives. Also clears a Door 3 onset in progress: a fresh infection
+     * cured inside its onset window never completes. Returns false when
+     * the player carries neither the subrace nor an onset.
      */
     public boolean cureVampire(UUID uuid) {
-        if (subraces.get(uuid) != Subrace.VAMPIRE) return false;
+        boolean hadOnset = onsets.remove(uuid) != null;
+        if (hadOnset) exposures.remove(uuid);
+        if (subraces.get(uuid) != Subrace.VAMPIRE) {
+            if (hadOnset) { save(); return true; }
+            return false;
+        }
         subraces.remove(uuid);
         vampireSince.remove(uuid);
         wardExpiry.remove(uuid);
@@ -515,6 +603,124 @@ public class RaceManager {
             }
         }
         return done;
+    }
+
+    // ------------------------------------------ door 3: exposure + onset
+
+    private long accidentalWindowMillis() {
+        return plugin.getConfig().getLong("subrace.accidental-window-days", 7L) * 86_400_000L;
+    }
+
+    public int onsetStagesCfg() {
+        return Math.max(1, plugin.getConfig().getInt("subrace.onset-stages", 3));
+    }
+
+    public long onsetStageMillisCfg() {
+        return Math.max(1L, plugin.getConfig().getLong("subrace.onset-stage-days", 1L)) * 86_400_000L;
+    }
+
+    /** Prior feedings this victim suffered inside the rolling window (BEFORE the next one). */
+    public int exposureCount(UUID victim) {
+        return SubraceLogic.countFeedingsInWindow(exposures.get(victim),
+                System.currentTimeMillis(), accidentalWindowMillis());
+    }
+
+    public int citizenExposureCount(UUID citizenId) {
+        return SubraceLogic.countFeedingsInWindow(citizenExposures.get(citizenId),
+                System.currentTimeMillis(), accidentalWindowMillis());
+    }
+
+    /** Records one suffered feeding (player victim), pruning out-of-window stamps. */
+    public void recordExposure(UUID victim, long whenMillis) {
+        java.util.List<Long> list = exposures.computeIfAbsent(victim, k -> new ArrayList<>());
+        list.add(whenMillis);
+        long cutoff = whenMillis - accidentalWindowMillis();
+        list.removeIf(ts -> ts <= cutoff);
+        known.add(victim);
+        save();
+    }
+
+    public void recordCitizenExposure(UUID citizenId, long whenMillis) {
+        java.util.List<Long> list = citizenExposures.computeIfAbsent(citizenId, k -> new ArrayList<>());
+        list.add(whenMillis);
+        long cutoff = whenMillis - accidentalWindowMillis();
+        list.removeIf(ts -> ts <= cutoff);
+        save();
+    }
+
+    /** Begins a staged accidental onset (no-op if already vampire / already in onset). */
+    public boolean beginOnset(UUID victim, UUID sire) {
+        if (isVampire(victim) || onsets.containsKey(victim)) return false;
+        onsets.put(victim, new OnsetState(sire, System.currentTimeMillis()));
+        known.add(victim);
+        save();
+        return true;
+    }
+
+    public boolean beginCitizenOnset(UUID citizenId, UUID sire) {
+        if (citizenOnsets.containsKey(citizenId)) return false;
+        citizenOnsets.put(citizenId, new OnsetState(sire, System.currentTimeMillis()));
+        save();
+        return true;
+    }
+
+    public OnsetState onsetOf(UUID uuid) { return onsets.get(uuid); }
+    public OnsetState citizenOnsetOf(UUID citizenId) { return citizenOnsets.get(citizenId); }
+
+    /** Stages completed so far (0..stages) for display; -1 when no onset runs. */
+    public int onsetStageOf(UUID uuid) {
+        OnsetState o = onsets.get(uuid);
+        if (o == null) return -1;
+        return SubraceLogic.onsetStage(o.startedAt(), System.currentTimeMillis(),
+                onsetStagesCfg(), onsetStageMillisCfg());
+    }
+
+    /** Death during onset cancels it: turning requires surviving (Door 3 survival rule). */
+    public void cancelOnsetOnDeath(UUID victim) {
+        if (onsets.remove(victim) != null) save();
+    }
+
+    public void cancelCitizenOnset(UUID citizenId) {
+        if (citizenOnsets.remove(citizenId) != null) save();
+    }
+
+    /**
+     * Completes every due PLAYER onset (engine tick + login). Completion
+     * flips SUBRACE UNITY: the grant flows through the one grant door with
+     * source ACCIDENTAL_FEEDING and the ACCIDENTAL lineage marker.
+     */
+    public List<UUID> completeDueOnsets() {
+        long now = System.currentTimeMillis();
+        List<UUID> done = new ArrayList<>();
+        for (Map.Entry<UUID, OnsetState> e : new ArrayList<>(onsets.entrySet())) {
+            if (SubraceLogic.onsetComplete(e.getValue().startedAt(), now, onsetStagesCfg(), onsetStageMillisCfg())) {
+                onsets.remove(e.getKey());
+                exposures.remove(e.getKey());
+                if (grantSubrace(e.getKey(), Subrace.VAMPIRE,
+                        SubraceLogic.GrantSource.ACCIDENTAL_FEEDING, e.getValue().sire(), true)) {
+                    done.add(e.getKey());
+                }
+            }
+        }
+        return done;
+    }
+
+    /** Citizen onsets due for completion; the caller applies the NPCs subrace write. */
+    public List<Map.Entry<UUID, OnsetState>> dueCitizenOnsets() {
+        long now = System.currentTimeMillis();
+        List<Map.Entry<UUID, OnsetState>> due = new ArrayList<>();
+        for (Map.Entry<UUID, OnsetState> e : citizenOnsets.entrySet()) {
+            if (SubraceLogic.onsetComplete(e.getValue().startedAt(), now, onsetStagesCfg(), onsetStageMillisCfg())) {
+                due.add(Map.entry(e.getKey(), e.getValue()));
+            }
+        }
+        return due;
+    }
+
+    public void completeCitizenOnset(UUID citizenId) {
+        citizenOnsets.remove(citizenId);
+        citizenExposures.remove(citizenId);
+        save();
     }
 
     // ------------------------------------------------------------ blood-ward

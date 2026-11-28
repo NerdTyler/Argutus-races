@@ -47,6 +47,9 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
             case "accept" -> handleAccept(sender);
             case "decline" -> handleDecline(sender);
             case "cure" -> handleCure(sender, args);
+            case "status" -> handleStatus(sender, args);
+            case "hub" -> handleHub(sender);
+            case "accident" -> handleAccident(sender, args);
             case "set" -> handleSet(sender, args);
             case "reload" -> handleReload(sender);
             default -> handleHelp(sender);
@@ -73,11 +76,17 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
                 .append(Component.text(" - answer a turning offer", NamedTextColor.GRAY)));
         sender.sendMessage(Component.text("/race cure", NamedTextColor.YELLOW)
                 .append(Component.text(" - how the Vampire subrace is lifted (faith rite)", NamedTextColor.GRAY)));
+        sender.sendMessage(Component.text("/race status [player]", NamedTextColor.YELLOW)
+                .append(Component.text(" - onset stage, feeding exposure, blessing, lineage (same data as /race hub)", NamedTextColor.GRAY)));
+        sender.sendMessage(Component.text("/race hub", NamedTextColor.YELLOW)
+                .append(Component.text(" - the race hub GUI: identity, onset, exposure, blessing, lineage", NamedTextColor.GRAY)));
         if (sender.hasPermission("argutusraces.admin")) {
             sender.sendMessage(Component.text("/race set <player> <race> [vampire]", NamedTextColor.YELLOW)
                     .append(Component.text(" - admin: set a player's race (and subrace)", NamedTextColor.GRAY)));
             sender.sendMessage(Component.text("/race cure <player>", NamedTextColor.YELLOW)
                     .append(Component.text(" - admin: lift a player's Vampire subrace directly", NamedTextColor.GRAY)));
+            sender.sendMessage(Component.text("/race accident <player> [sire]", NamedTextColor.YELLOW)
+                    .append(Component.text(" - admin: begin a Door 3 accidental onset on a player now", NamedTextColor.GRAY)));
             sender.sendMessage(Component.text("/race reload", NamedTextColor.YELLOW)
                     .append(Component.text(" - admin: reload config and player data", NamedTextColor.GRAY)));
         }
@@ -167,7 +176,7 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
         if (staged.subrace() != null) {
             player.sendMessage(Component.text(
                     "The Vampire subrace rides with you. Summon Thrall holds your signature slot; "
-                            + "a faith rite at a church is the only cure.", NamedTextColor.DARK_RED));
+                            + "a faith rite at a church is the only cure — and it stays provisional until a confirmation pilgrimage seals it.", NamedTextColor.DARK_RED));
         }
         return true;
     }
@@ -220,7 +229,7 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
                         + " minutes of water tolerance, warned " + warnSecs + "s before it fades. "
                         + "In the Nether your night package never sleeps.", NamedTextColor.DARK_PURPLE));
             }
-            player.sendMessage(Component.text("Cure: a faith rite at a church only (/race cure).", NamedTextColor.GOLD));
+            player.sendMessage(Component.text("Cure: a faith rite at a church only (/race cure) — provisional until confirmed by pilgrimage (R49).", NamedTextColor.GOLD));
         }
         return true;
     }
@@ -268,9 +277,13 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
             UUID sire = manager().sireOf(uuid);
             if (sire != null) {
                 String sireName = Bukkit.getOfflinePlayer(sire).getName();
+                var lineage = manager().lineageOf(uuid);
                 sender.sendMessage(Component.text("Sire: " + (sireName == null ? sire.toString() : sireName)
-                        + (manager().lineageOf(uuid) != null && manager().lineageOf(uuid).cured
-                        ? " (this line was cured once)" : ""), NamedTextColor.DARK_RED));
+                        + (lineage != null && lineage.accidental
+                        ? " (ACCIDENTAL — turned at a feeding; the sire may never have known)" : "")
+                        + (lineage != null && lineage.cured
+                        ? " (this line was cured once — a cure is provisional until pilgrimage-confirmed, R49)" : ""),
+                        NamedTextColor.DARK_RED));
             }
             int progeny = manager().progenyCount(uuid);
             if (progeny > 0) {
@@ -519,6 +532,110 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
         return declineTurning(player);
     }
 
+    // ------------------------------------------------- status / hub / accident
+
+    /** Text surface for onset / exposure / blessing / lineage — full parity with the hub GUI. */
+    public void sendStatusLines(CommandSender sender, Player target) {
+        UUID uuid = target.getUniqueId();
+        var manager = manager();
+        sender.sendMessage(Component.text("=== Status: " + target.getName() + " ===", NamedTextColor.GOLD));
+        sender.sendMessage(Component.text("Identity: " + manager.displayNameOf(uuid), manager.colorOf(uuid)));
+        RaceManager.OnsetState onset = manager.onsetOf(uuid);
+        if (onset != null) {
+            sender.sendMessage(Component.text("Accidental onset: stage " + (manager.onsetStageOf(uuid) + 1)
+                    + " of " + manager.onsetStagesCfg() + " — the sickness is taking root (fresh infection: "
+                    + "a shrine cure still reaches it). Sire is recorded; they may never know.",
+                    NamedTextColor.DARK_RED));
+        } else if (manager.isVampire(target)) {
+            sender.sendMessage(Component.text("Onset: complete — the subrace is carried.", NamedTextColor.DARK_RED));
+        } else {
+            sender.sendMessage(Component.text("Onset: none.", NamedTextColor.GRAY));
+        }
+        int window = plugin.getConfig().getInt("subrace.accidental-window-days", 7);
+        sender.sendMessage(Component.text("Feeding exposure: " + manager.exposureCount(uuid)
+                + " feeding(s) suffered in the last " + window + " day(s) — risk accumulates per feeding.",
+                NamedTextColor.GRAY));
+        boolean blessed = plugin.getFaithHook().isBlessed(uuid);
+        long blessingExpiry = plugin.getFaithHook().blessingExpiryMillis(uuid);
+        sender.sendMessage(Component.text(blessed
+                ? "Blessing: ACTIVE — accidental vampirism cannot take root while it holds"
+                        + (blessingExpiry > 0 ? " (until " + new java.util.Date(blessingExpiry) + ")" : "")
+                : "Blessing: none — feedings roll at full risk. A temple blessing (Faith rite) is the defense.",
+                blessed ? NamedTextColor.AQUA : NamedTextColor.GRAY));
+        UUID sire = manager.sireOf(uuid);
+        if (sire != null) {
+            var lineage = manager.lineageOf(uuid);
+            String sireName = Bukkit.getOfflinePlayer(sire).getName();
+            sender.sendMessage(Component.text("Lineage sire: " + (sireName == null ? sire.toString() : sireName)
+                    + (lineage != null && lineage.accidental ? " (ACCIDENTAL)" : "")
+                    + (lineage != null && lineage.cured ? " (cured once — provisional until confirmed, R49)" : ""),
+                    NamedTextColor.DARK_RED));
+            sender.sendMessage(Component.text("Progeny turned: " + manager.progenyCount(uuid), NamedTextColor.DARK_RED));
+        }
+    }
+
+    private boolean handleStatus(CommandSender sender, String[] args) {
+        Player target;
+        if (args.length >= 2) {
+            target = Bukkit.getPlayerExact(args[1]);
+            if (target == null) {
+                sender.sendMessage(Component.text("Player not found: " + args[1], NamedTextColor.RED));
+                return true;
+            }
+        } else if (sender instanceof Player p) {
+            target = p;
+        } else {
+            sender.sendMessage(Component.text("Usage: /race status <player>", NamedTextColor.YELLOW));
+            return true;
+        }
+        sendStatusLines(sender, target);
+        return true;
+    }
+
+    private boolean handleHub(CommandSender sender) {
+        if (!(sender instanceof Player player)) {
+            sender.sendMessage(Component.text("Only players can open the hub. Console: /race status <player>.",
+                    NamedTextColor.RED));
+            return true;
+        }
+        plugin.getMenuManager().openHub(player);
+        return true;
+    }
+
+    /** Admin/RCON: force a Door 3 onset (testing + story repair). The grant still lands via onset completion. */
+    private boolean handleAccident(CommandSender sender, String[] args) {
+        if (!sender.hasPermission("argutusraces.admin")) {
+            sender.sendMessage(Component.text("You need the argutusraces.admin permission.", NamedTextColor.RED));
+            return true;
+        }
+        if (args.length < 2) {
+            sender.sendMessage(Component.text("Usage: /race accident <player> [sire]", NamedTextColor.YELLOW));
+            return true;
+        }
+        Player target = Bukkit.getPlayerExact(args[1]);
+        if (target == null) {
+            sender.sendMessage(Component.text("Player not found: " + args[1], NamedTextColor.RED));
+            return true;
+        }
+        UUID sire = target.getUniqueId();
+        if (args.length >= 3) {
+            Player s = Bukkit.getPlayerExact(args[2]);
+            if (s == null) {
+                sender.sendMessage(Component.text("Sire not found: " + args[2], NamedTextColor.RED));
+                return true;
+            }
+            sire = s.getUniqueId();
+        }
+        if (manager().beginOnset(target.getUniqueId(), sire)) {
+            sender.sendMessage(Component.text("Accidental onset begun on " + target.getName()
+                    + " (staged, " + manager().onsetStagesCfg() + " stage(s)).", NamedTextColor.GREEN));
+        } else {
+            sender.sendMessage(Component.text(target.getName()
+                    + " is already a vampire or already in onset.", NamedTextColor.GRAY));
+        }
+        return true;
+    }
+
     // ------------------------------------------------------------------ cure
 
     private boolean handleCure(CommandSender sender, String[] args) {
@@ -559,6 +676,10 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
         player.sendMessage(Component.text("The rite scales with your vampire age: shrine for the fresh, temple "
                 + "for the established, cathedral for the ancient — and a cathedral rite can fail, leaving "
                 + "the sun softened but the curse intact.", NamedTextColor.GRAY));
+        player.sendMessage(Component.text("The cure is PROVISIONAL (R49): it seals only when you complete the "
+                + "confirmation pilgrimage to a holy site of the curing faith before the deadline. Miss it and "
+                + "the sickness relapses in stages — fully relapsed, only a fresh cure starts the cycle over.",
+                NamedTextColor.GOLD));
         return true;
     }
 
@@ -620,10 +741,11 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
         if (args.length == 1) {
             List<String> subs = new ArrayList<>(List.of(
                     "menu", "select", "confirm", "help", "perks", "info", "spell",
-                    "turn", "accept", "decline", "cure"));
+                    "turn", "accept", "decline", "cure", "status", "hub"));
             if (sender.hasPermission("argutusraces.admin")) {
                 subs.add("set");
                 subs.add("reload");
+                subs.add("accident");
             }
             for (String s : subs) {
                 if (s.startsWith(args[0].toLowerCase(Locale.ROOT))) out.add(s);
@@ -637,7 +759,7 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
                     for (Race r : Race.selectableBases()) addIfMatches(out, r.name().toLowerCase(Locale.ROOT), args[1]);
                     addIfMatches(out, "vampire", args[1]);
                 }
-                case "info", "turn", "cure", "set" -> {
+                case "info", "turn", "cure", "set", "status", "accident" -> {
                     for (Player p : Bukkit.getOnlinePlayers()) addIfMatches(out, p.getName(), args[1]);
                 }
                 default -> {
@@ -647,6 +769,10 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
         }
         if (args.length == 3 && sub.equals("select")) {
             addIfMatches(out, "vampire", args[2]);
+            return out;
+        }
+        if (args.length == 3 && sub.equals("accident")) {
+            for (Player p : Bukkit.getOnlinePlayers()) addIfMatches(out, p.getName(), args[2]);
             return out;
         }
         if (args.length == 3 && sub.equals("set")) {

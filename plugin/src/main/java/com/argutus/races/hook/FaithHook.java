@@ -25,6 +25,9 @@ public final class FaithHook {
     private Method managerMethod;
     private Method religionMethod;
     private Method tenetsMethod;
+    private Method isBlessedMethod;
+    private Method blessingExpiryMethod;
+    private boolean blessingSeamProbed;
 
     public FaithHook(Logger logger) {
         this.logger = logger;
@@ -92,6 +95,62 @@ public final class FaithHook {
             return List.of();
         } catch (ReflectiveOperationException e) {
             return List.of();
+        }
+    }
+
+    // --------------------------------------------------- blessing seam
+
+    /**
+     * THE BLESSING SEAM (Door 3 defense, Tyler 2026-11-27 21:14). The
+     * blessing STATE is owned by ArgutusFaith — the rite is Faith's
+     * (priest desk / faith-role player, cure-rite rails, offering priced
+     * as maintenance: Races config subrace.blessing-offering /
+     * subrace.blessing-days are the cited DESIGN DEFAULTS). Races only
+     * READS it, reflectively, exactly like faithOfNpc above.
+     * CONTRACT for the Faith pass: ArgutusFaith must expose
+     *   public boolean isBlessed(UUID subject)
+     * and optionally
+     *   public long blessingExpiryMillis(UUID subject)
+     * on the plugin class. Until that lands, the seam reads NOT blessed
+     * (fail-open is stated, never hidden: the gate simply has nothing to
+     * read yet) and isBlessed logs the missing seam once.
+     */
+    private void probeBlessingSeam() {
+        if (blessingSeamProbed || !resolve()) return;
+        blessingSeamProbed = true;
+        try { isBlessedMethod = faithPlugin.getClass().getMethod("isBlessed", UUID.class); }
+        catch (NoSuchMethodException e) { isBlessedMethod = null; }
+        try { blessingExpiryMethod = faithPlugin.getClass().getMethod("blessingExpiryMillis", UUID.class); }
+        catch (NoSuchMethodException e) { blessingExpiryMethod = null; }
+        if (isBlessedMethod == null) {
+            logger.warning("ArgutusFaith blessing seam NOT FOUND (no isBlessed(UUID) on ArgutusFaith) - "
+                    + "Door 3 blessing gate reads unblessed until the Faith pass ships it.");
+        }
+    }
+
+    /** True only while the subject holds a LIVE Faith blessing. Chance-0 gate for Door 3. */
+    public boolean isBlessed(UUID subject) {
+        if (subject == null || !resolve()) return false;
+        probeBlessingSeam();
+        if (isBlessedMethod == null) return false;
+        try {
+            Object v = isBlessedMethod.invoke(faithPlugin, subject);
+            return Boolean.TRUE.equals(v);
+        } catch (ReflectiveOperationException e) {
+            return false;
+        }
+    }
+
+    /** Blessing expiry millis from Faith, or 0 when unknown / seam absent. */
+    public long blessingExpiryMillis(UUID subject) {
+        if (subject == null || !resolve()) return 0L;
+        probeBlessingSeam();
+        if (blessingExpiryMethod == null) return 0L;
+        try {
+            Object v = blessingExpiryMethod.invoke(faithPlugin, subject);
+            return v instanceof Number n ? n.longValue() : 0L;
+        } catch (ReflectiveOperationException e) {
+            return 0L;
         }
     }
 

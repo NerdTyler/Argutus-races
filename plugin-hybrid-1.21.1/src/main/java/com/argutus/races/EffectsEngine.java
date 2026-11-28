@@ -64,6 +64,30 @@ public class EffectsEngine implements Runnable {
             }
         }
 
+        // DOOR 3 staged onsets whose final stage has landed take hold now.
+        for (UUID turned : manager.completeDueOnsets()) {
+            Player target = Bukkit.getPlayer(turned);
+            if (target != null) {
+                target.sendMessage(Component.text(
+                        "The sickness completes its work. You are a vampire now — turned by "
+                                + "accident, at a feeding. Only a faith rite at a church can lift it, "
+                                + "and that cure stays provisional until a confirmation pilgrimage seals it.",
+                        NamedTextColor.DARK_RED));
+            }
+            plugin.getAnnalsHook().record("ACCIDENTAL_TURNING",
+                    nameOf(turned) + " completed an accidental onset and now carries the Vampire "
+                            + "subrace (sire: " + nameOf(manager.sireOf(turned)) + ", ACCIDENTAL).");
+        }
+        // Citizen onsets: completion writes the subrace onto the NPCs record.
+        for (var due : manager.dueCitizenOnsets()) {
+            if (plugin.getNpcsHook().setCitizenSubrace(due.getKey(), Subrace.VAMPIRE.name())) {
+                manager.completeCitizenOnset(due.getKey());
+                plugin.getAnnalsHook().record("ACCIDENTAL_TURNING",
+                        "A citizen completed an accidental onset and now carries the Vampire subrace "
+                                + "(sire recorded, ACCIDENTAL).");
+            }
+        }
+
         for (Player player : Bukkit.getOnlinePlayers()) {
             Race race = manager.getRace(player);
             if (race == null) continue;

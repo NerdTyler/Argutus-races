@@ -10,7 +10,9 @@ import java.util.UUID;
  * (RaceManager#grantSubrace). External systems — the hybrid's Vampirism mod
  * among them — may also REQUEST a grant via
  * RaceManager#grantSubraceFromHook; every grant in the game flows through
- * that single door and out this event. There is no passive spread path.
+ * that single door and out this event. There is no passive spread path:
+ * Door 3 accidental grants also flow through the same door, tagged
+ * ACCIDENTAL_FEEDING, after their staged onset completes.
  */
 public class SubraceGrantedEvent extends Event {
 
