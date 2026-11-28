@@ -56,7 +56,7 @@ public class ArgutusRaces extends JavaPlugin {
 
     @Override
     public void onDisable() {
-        if (raceManager != null) raceManager.save();
+        if (raceManager != null) raceManager.saveAll();
         if (spellManager != null) spellManager.removeAllThralls();
     }
 

@@ -85,6 +85,11 @@ public class RaceListener implements Listener {
     @EventHandler
     public void onJoin(PlayerJoinEvent event) {
         Player player = event.getPlayer();
+        // Load the player's race record FRESH from its per-player file
+        // (1.4.5, audit CRIT-1): in the shared directory it may have
+        // been written by the other server since this server last
+        // saw them — never serve the boot-time copy.
+        manager().loadPlayerFresh(player.getUniqueId());
         Bukkit.getScheduler().runTaskLater(plugin, () -> {
             manager().applyAttributes(player);
             manager().updateTabPrefix(player);

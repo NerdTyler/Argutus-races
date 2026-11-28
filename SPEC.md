@@ -779,3 +779,18 @@ sheets were APPROVED 2026-11-27 18:05 and both runtimes are
 live (no approval gate remains on either). Flagged pairs are put to Tyler
 with the contradiction named — never silently stacked, never
 silently designed around.
+
+---
+
+## STORAGE REBUILD — per-player files (1.4.5, audit CRIT-1 fix, 2026-11-28)
+
+**Audit traceability:** 2026-11-28 codebase audit, finding **CRIT-1** (CONFIRMED): the shared `players.yml` was loaded once at boot and rewritten whole from each server's own memory on every change — picks made on one server were reverted by the other server's next save, and players a server had never loaded were **deleted** from the shared file. Tyler's order 2026-11-28 16:40 EST: fix the two CRITICALs first. Build + stage only; deployment is a separate order.
+
+**What changed (storage layer ONLY — every race, subrace, blink, night-vision and turning rule is behavior-identical):**
+- New `RaceStore`: one file per player at `players/<uuid>.yml` in the plugin data folder, one file per NPC citizen at `citizens/<uuid>.yml` — the ArgutusCore 1.4.0 pattern. The hybrid data folder remains the shared master (same bind-mount topology as Core's `players/` directory).
+- Lifecycle: a player's record is read **fresh from disk on join** (`RaceListener.onJoin` → `RaceManager.loadPlayerFresh`) and on first touch of an unloaded record; it is written back **only** by the server that has it loaded and **only when it changed** (dirty tracking); quit settles + saves + evicts. Offline players' files are never rewritten. Citizens load at boot and on first touch, with the same dirty-only writes.
+- The lineage entry for a player now lives inside that player's own file (`lineage-sire/when/cured/accidental/ritual`); `progenyCount` counts from disk overlaid with in-memory lineage. The legacy-VAMPIRE subrace migration now runs per record at load instead of over a boot-loaded whole file.
+- **One-time migration** on first boot: the existing shared `players.yml` is parsed, every player entry written out as a per-player file and every citizen-onset entry as a citizen file, then `players.yml` is **retired to `players.yml.bak-<timestamp>` — never deleted**. If a per-player file already exists, the merge keeps the record with the **most progress** (score: chosen race +8, carried subrace +8, lineage +4, vampire-since +2, kit/turning/onset +1 each, exposure depth up to +5; tie → later latest timestamp; full tie → the existing per-player file). The migration re-runs harmlessly if a boot dies mid-migration (it keys off `players.yml` still existing).
+- **Deploy note (for the future deploy order, NOT done here):** vanilla's compose mount must change from the single-file `players.yml` mount to the hybrid ArgutusRaces data folder's `players/` + `citizens/` directories (mirroring the Core mount), and the first 1.4.5 boot on the hybrid (master) should run the migration before vanilla's first 1.4.5 boot.
+
+**Tests:** `RaceStoreTest` (8 tests, both variants): field-by-field round trip of a full vampire-overlay record (every field incl. lineage accidental/ritual/cured), citizen round trip, fresh-read semantics, two-store cross-server simulation (neither store's save touches the other's player file, byte-for-byte), migration completeness against a multi-player fixture incl. vampire lineage, merge-rule unit tests. Suite: 47/47 both variants (was 39).

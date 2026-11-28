@@ -9,7 +9,6 @@ import org.bukkit.NamespacedKey;
 import org.bukkit.attribute.Attribute;
 import org.bukkit.attribute.AttributeInstance;
 import org.bukkit.attribute.AttributeModifier;
-import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.EquipmentSlotGroup;
@@ -18,8 +17,6 @@ import org.bukkit.inventory.meta.LeatherArmorMeta;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
 
-import java.io.File;
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -65,8 +62,19 @@ public class RaceManager {
     public record StagedSelection(Race race, Subrace subrace) {}
 
     private final ArgutusRaces plugin;
-    private final File dataFile;
-    private YamlConfiguration data;
+    private final RaceStore store;
+
+    // Per-player storage lifecycle (1.4.5, audit CRIT-1): a player's
+    // record is loaded FRESH from its own players/<uuid>.yml on join or
+    // first touch, and written back only by the server that has it
+    // loaded, only when it actually changed (dirtyPlayers). Offline
+    // players' files are never rewritten — the ArgutusCore 1.4.0
+    // lifecycle that makes the shared bind-mounted directory safe.
+    // Citizens (no join event) get the same discipline per citizen id.
+    private final Set<UUID> loadedPlayers = new HashSet<>();
+    private final Set<UUID> dirtyPlayers = new HashSet<>();
+    private final Set<UUID> loadedCitizens = new HashSet<>();
+    private final Set<UUID> dirtyCitizens = new HashSet<>();
 
     private final Map<UUID, Race> races = new HashMap<>();
     private final Map<UUID, Boolean> kits = new HashMap<>();
@@ -82,7 +90,6 @@ public class RaceManager {
     private final Set<UUID> vampireHistory = new HashSet<>();   // ever carried VAMPIRE (persisted)
     private final Map<UUID, Integer> relapseStages = new HashMap<>(); // runtime cache of Faith's stage
     private final Set<UUID> pendingBaseChoice = new HashSet<>();
-    private final Set<UUID> known = new HashSet<>();
 
     // Runtime-only state.
     private final Map<UUID, TurningOffer> offers = new HashMap<>();        // target -> offer
@@ -106,7 +113,15 @@ public class RaceManager {
 
     public RaceManager(ArgutusRaces plugin) {
         this.plugin = plugin;
-        this.dataFile = new File(plugin.getDataFolder(), "players.yml");
+        this.store = new RaceStore(plugin.getDataFolder(), plugin.getLogger());
+        RaceStore.MigrationResult migration = store.migrateLegacy();
+        if (migration.migrated()) {
+            plugin.getLogger().info("Races storage migration (1.4.5, audit CRIT-1): wrote "
+                    + migration.players() + " per-player files and " + migration.citizens()
+                    + " citizen files out of players.yml"
+                    + (migration.backupName().isEmpty() ? " (legacy file could not be retired — see warning)."
+                            : "; legacy players.yml retired to " + migration.backupName() + " (kept, never deleted)."));
+        }
         this.keyHealth = new NamespacedKey(plugin, "health");
         this.keySpeed = new NamespacedKey(plugin, "speed");
         this.keyLuck = new NamespacedKey(plugin, "luck");
@@ -130,86 +145,165 @@ public class RaceManager {
         vampireHistory.clear();
         relapseStages.clear();
         pendingBaseChoice.clear();
-        known.clear();
-        if (!dataFile.exists()) {
-            data = new YamlConfiguration();
-            return;
-        }
-        data = YamlConfiguration.loadConfiguration(dataFile);
-        if (data.isConfigurationSection("players")) {
-            for (String key : data.getConfigurationSection("players").getKeys(false)) {
-                try {
-                    UUID uuid = UUID.fromString(key);
-                    known.add(uuid);
-                    String base = "players." + key + ".";
-                    Race race = Race.fromName(data.getString(base + "race"));
-                    if (race != null) races.put(uuid, race);
-                    kits.put(uuid, data.getBoolean(base + "kit", false));
-                    Subrace sub = Subrace.fromName(data.getString(base + "subrace"));
-                    if (sub != null) subraces.put(uuid, sub);
-                    if (data.getBoolean(base + "vampire-history", false)) vampireHistory.add(uuid);
-                    if (sub == Subrace.VAMPIRE) vampireHistory.add(uuid);
-                    long since = data.getLong(base + "vampire-since", 0L);
-                    if (since > 0) { vampireSince.put(uuid, since); vampireHistory.add(uuid); }
-                    long ward = data.getLong(base + "ward-until", 0L);
-                    if (ward > 0) wardExpiry.put(uuid, ward);
-                    String sireRaw = data.getString(base + "turning-sire");
-                    long completes = data.getLong(base + "turning-completes", 0L);
-                    if (sireRaw != null && completes > 0) {
-                        try {
-                            pendingTurnings.put(uuid, new PendingTurning(UUID.fromString(sireRaw), completes));
-                        } catch (IllegalArgumentException ignored) {
-                        }
-                    }
-                    if (data.getBoolean(base + "base-choice-pending", false)) {
-                        pendingBaseChoice.add(uuid);
-                    }
-                    String onsetSire = data.getString(base + "onset-sire");
-                    long onsetStart = data.getLong(base + "onset-started", 0L);
-                    if (onsetSire != null && onsetStart > 0) {
-                        try {
-                            onsets.put(uuid, new OnsetState(UUID.fromString(onsetSire), onsetStart));
-                        } catch (IllegalArgumentException ignored) {
-                        }
-                    }
-                    java.util.List<Long> exp = data.getLongList(base + "exposure-times");
-                    if (exp != null && !exp.isEmpty()) exposures.put(uuid, new ArrayList<>(exp));
-                } catch (IllegalArgumentException ignored) {
-                }
+        loadedPlayers.clear();
+        dirtyPlayers.clear();
+        loadedCitizens.clear();
+        dirtyCitizens.clear();
+        // Citizens are not join-driven: every citizen record on disk loads now.
+        for (UUID cid : store.citizenIds()) loadCitizenFresh(cid);
+        // Players load fresh on join; anyone already online (a plugin
+        // reload) loads now, so no read ever serves boot-stale state.
+        for (Player p : Bukkit.getOnlinePlayers()) loadPlayerFresh(p.getUniqueId());
+    }
+
+    /**
+     * (Re)loads one player's record FRESH from players/<uuid>.yml,
+     * replacing whatever this server held for them. Called on join and
+     * on first touch of an unloaded record — in the shared directory
+     * the file on disk may have been written by the other server.
+     */
+    public void loadPlayerFresh(UUID uuid) {
+        evictPlayer(uuid);
+        loadedPlayers.add(uuid);
+        RaceStore.PlayerRecord rec = store.readPlayer(uuid);
+        if (rec != null) applyRecord(uuid, rec);
+        migrateLegacyVampire(uuid);
+    }
+
+    private void ensureLoaded(UUID uuid) {
+        if (uuid != null && !loadedPlayers.contains(uuid)) loadPlayerFresh(uuid);
+    }
+
+    private void loadCitizenFresh(UUID cid) {
+        citizenOnsets.remove(cid);
+        citizenExposures.remove(cid);
+        loadedCitizens.add(cid);
+        RaceStore.CitizenRecord rec = store.readCitizen(cid);
+        if (rec == null) return;
+        if (rec.sire != null && rec.started > 0) {
+            try {
+                citizenOnsets.put(cid, new OnsetState(UUID.fromString(rec.sire), rec.started));
+            } catch (IllegalArgumentException ignored) {
             }
         }
-        if (data.isConfigurationSection("lineage")) {
-            for (String key : data.getConfigurationSection("lineage").getKeys(false)) {
-                try {
-                    UUID progeny = UUID.fromString(key);
-                    String base = "lineage." + key + ".";
-                    UUID sire = UUID.fromString(data.getString(base + "sire", ""));
-                    vampireHistory.add(progeny);
-                    lineage.put(progeny, new LineageEntry(sire,
-                            data.getLong(base + "when", 0L), data.getBoolean(base + "cured", false),
-                            data.getBoolean(base + "accidental", false),
-                            data.getBoolean(base + "ritual", false)));
-                } catch (IllegalArgumentException ignored) {
-                }
+        if (rec.exposureTimes != null && !rec.exposureTimes.isEmpty()) {
+            citizenExposures.put(cid, new ArrayList<>(rec.exposureTimes));
+        }
+    }
+
+    private void ensureCitizenLoaded(UUID cid) {
+        if (cid != null && !loadedCitizens.contains(cid)) loadCitizenFresh(cid);
+    }
+
+    private void applyRecord(UUID uuid, RaceStore.PlayerRecord rec) {
+        Race race = Race.fromName(rec.race);
+        if (race != null) races.put(uuid, race);
+        kits.put(uuid, rec.kit);
+        Subrace sub = Subrace.fromName(rec.subrace);
+        if (sub != null) subraces.put(uuid, sub);
+        if (rec.vampireHistory) vampireHistory.add(uuid);
+        if (sub == Subrace.VAMPIRE) vampireHistory.add(uuid);
+        if (rec.vampireSince > 0) {
+            vampireSince.put(uuid, rec.vampireSince);
+            vampireHistory.add(uuid);
+        }
+        if (rec.wardUntil > 0) wardExpiry.put(uuid, rec.wardUntil);
+        if (rec.turningSire != null && rec.turningCompletes > 0) {
+            try {
+                pendingTurnings.put(uuid, new PendingTurning(UUID.fromString(rec.turningSire), rec.turningCompletes));
+            } catch (IllegalArgumentException ignored) {
             }
         }
-        if (data.isConfigurationSection("citizen-onsets")) {
-            for (String key : data.getConfigurationSection("citizen-onsets").getKeys(false)) {
-                try {
-                    UUID cid = UUID.fromString(key);
-                    String base = "citizen-onsets." + key + ".";
-                    String sireRaw = data.getString(base + "sire");
-                    long started = data.getLong(base + "started", 0L);
-                    if (sireRaw != null && started > 0) {
-                        citizenOnsets.put(cid, new OnsetState(UUID.fromString(sireRaw), started));
-                    }
-                    java.util.List<Long> exp = data.getLongList(base + "exposure-times");
-                    if (exp != null && !exp.isEmpty()) citizenExposures.put(cid, new ArrayList<>(exp));
-                } catch (IllegalArgumentException ignored) {
-                }
+        if (rec.baseChoicePending) pendingBaseChoice.add(uuid);
+        if (rec.onsetSire != null && rec.onsetStarted > 0) {
+            try {
+                onsets.put(uuid, new OnsetState(UUID.fromString(rec.onsetSire), rec.onsetStarted));
+            } catch (IllegalArgumentException ignored) {
             }
         }
-        migrateLegacyVampires();
+        if (rec.exposureTimes != null && !rec.exposureTimes.isEmpty()) {
+            exposures.put(uuid, new ArrayList<>(rec.exposureTimes));
+        }
+        if (rec.hasLineage && rec.lineageSire != null) {
+            try {
+                lineage.put(uuid, new LineageEntry(UUID.fromString(rec.lineageSire),
+                        rec.lineageWhen, rec.lineageCured, rec.lineageAccidental, rec.lineageRitual));
+                vampireHistory.add(uuid);
+            } catch (IllegalArgumentException ignored) {
+            }
+        }
+    }
+
+    private RaceStore.PlayerRecord recordFromMaps(UUID uuid) {
+        RaceStore.PlayerRecord rec = new RaceStore.PlayerRecord();
+        Race race = races.get(uuid);
+        rec.race = race == null ? null : race.name();
+        rec.kit = kits.getOrDefault(uuid, false);
+        Subrace sub = subraces.get(uuid);
+        rec.subrace = sub == null ? null : sub.name();
+        rec.vampireHistory = vampireHistory.contains(uuid);
+        rec.vampireSince = vampireSince.getOrDefault(uuid, 0L);
+        rec.wardUntil = wardExpiry.getOrDefault(uuid, 0L);
+        PendingTurning turning = pendingTurnings.get(uuid);
+        if (turning != null) {
+            rec.turningSire = turning.sire().toString();
+            rec.turningCompletes = turning.completesAt();
+        }
+        rec.baseChoicePending = pendingBaseChoice.contains(uuid);
+        OnsetState onset = onsets.get(uuid);
+        if (onset != null) {
+            rec.onsetSire = onset.sire().toString();
+            rec.onsetStarted = onset.startedAt();
+        }
+        java.util.List<Long> exp = exposures.get(uuid);
+        if (exp != null) rec.exposureTimes = new ArrayList<>(exp);
+        LineageEntry entry = lineage.get(uuid);
+        if (entry != null) {
+            rec.hasLineage = true;
+            rec.lineageSire = entry.sire.toString();
+            rec.lineageWhen = entry.when;
+            rec.lineageCured = entry.cured;
+            rec.lineageAccidental = entry.accidental;
+            rec.lineageRitual = entry.ritual;
+        }
+        return rec;
+    }
+
+    private RaceStore.CitizenRecord citizenRecordFromMaps(UUID cid) {
+        RaceStore.CitizenRecord rec = new RaceStore.CitizenRecord();
+        OnsetState onset = citizenOnsets.get(cid);
+        if (onset != null) {
+            rec.sire = onset.sire().toString();
+            rec.started = onset.startedAt();
+        }
+        java.util.List<Long> exp = citizenExposures.get(cid);
+        if (exp != null) rec.exposureTimes = new ArrayList<>(exp);
+        return rec;
+    }
+
+    private void evictPlayer(UUID uuid) {
+        races.remove(uuid);
+        kits.remove(uuid);
+        subraces.remove(uuid);
+        vampireSince.remove(uuid);
+        wardExpiry.remove(uuid);
+        pendingTurnings.remove(uuid);
+        onsets.remove(uuid);
+        exposures.remove(uuid);
+        lineage.remove(uuid);
+        vampireHistory.remove(uuid);
+        pendingBaseChoice.remove(uuid);
+        relapseStages.remove(uuid);
+        loadedPlayers.remove(uuid);
+        dirtyPlayers.remove(uuid);
+    }
+
+    private void touch(UUID uuid) {
+        if (uuid != null) dirtyPlayers.add(uuid);
+    }
+
+    private void touchCitizen(UUID cid) {
+        if (cid != null) dirtyCitizens.add(cid);
     }
 
     /**
@@ -217,104 +311,82 @@ public class RaceManager {
      * VAMPIRE race becomes base race + Vampire subrace. Tyler's record is
      * settled law (TREANT + Vampire = the Cursed Treant); every other holder
      * keeps the subrace and owes a one-time base-race choice at first login.
-     * Runs once — migrated records no longer read race=VAMPIRE.
+     * Runs per record at load — migrated records no longer read race=VAMPIRE.
      */
-    private void migrateLegacyVampires() {
-        boolean changed = false;
-        for (UUID uuid : new ArrayList<>(races.keySet())) {
-            if (races.get(uuid) != Race.VAMPIRE) continue;
-            switch (SubraceLogic.migrationFor(uuid.toString(), "VAMPIRE")) {
-                case TYLER_CURSED_TREANT -> {
-                    races.put(uuid, Race.TREANT);
-                    subraces.put(uuid, Subrace.VAMPIRE);
-                    vampireSince.putIfAbsent(uuid, System.currentTimeMillis());
-                    vampireHistory.add(uuid);
-                    plugin.getLogger().info("Subrace migration: " + uuid
-                            + " VAMPIRE -> TREANT + Vampire subrace (the Cursed Treant, settled).");
-                    changed = true;
-                }
-                case PROMPT_BASE_CHOICE -> {
-                    races.remove(uuid);
-                    subraces.put(uuid, Subrace.VAMPIRE);
-                    vampireSince.putIfAbsent(uuid, System.currentTimeMillis());
-                    vampireHistory.add(uuid);
-                    pendingBaseChoice.add(uuid);
-                    plugin.getLogger().info("Subrace migration: " + uuid
-                            + " keeps the Vampire subrace and owes a base-race choice at login.");
-                    changed = true;
-                }
-                case NONE -> {
-                }
+    private void migrateLegacyVampire(UUID uuid) {
+        if (races.get(uuid) != Race.VAMPIRE) return;
+        switch (SubraceLogic.migrationFor(uuid.toString(), "VAMPIRE")) {
+            case TYLER_CURSED_TREANT -> {
+                races.put(uuid, Race.TREANT);
+                subraces.put(uuid, Subrace.VAMPIRE);
+                vampireSince.putIfAbsent(uuid, System.currentTimeMillis());
+                vampireHistory.add(uuid);
+                plugin.getLogger().info("Subrace migration: " + uuid
+                        + " VAMPIRE -> TREANT + Vampire subrace (the Cursed Treant, settled).");
+                touch(uuid);
+                flushPlayer(uuid);
+            }
+            case PROMPT_BASE_CHOICE -> {
+                races.remove(uuid);
+                subraces.put(uuid, Subrace.VAMPIRE);
+                vampireSince.putIfAbsent(uuid, System.currentTimeMillis());
+                vampireHistory.add(uuid);
+                pendingBaseChoice.add(uuid);
+                plugin.getLogger().info("Subrace migration: " + uuid
+                        + " keeps the Vampire subrace and owes a base-race choice at login.");
+                touch(uuid);
+                flushPlayer(uuid);
+            }
+            case NONE -> {
             }
         }
-        if (changed) save();
     }
 
+    /** Persists every record this server changed since its last write — each to its OWN file. */
     public void save() {
-        for (UUID uuid : known) {
-            String base = "players." + uuid + ".";
-            Race race = races.get(uuid);
-            data.set(base + "race", race == null ? null : race.name());
-            data.set(base + "kit", kits.getOrDefault(uuid, false));
-            Subrace sub = subraces.get(uuid);
-            data.set(base + "subrace", sub == null ? null : sub.name());
-            data.set(base + "vampire-history", vampireHistory.contains(uuid) ? true : null);
-            data.set(base + "vampire-since", vampireSince.getOrDefault(uuid, 0L) > 0
-                    ? vampireSince.get(uuid) : null);
-            data.set(base + "ward-until", wardExpiry.getOrDefault(uuid, 0L) > 0
-                    ? wardExpiry.get(uuid) : null);
-            PendingTurning turning = pendingTurnings.get(uuid);
-            data.set(base + "turning-sire", turning == null ? null : turning.sire().toString());
-            data.set(base + "turning-completes", turning == null ? null : turning.completesAt());
-            data.set(base + "base-choice-pending", pendingBaseChoice.contains(uuid) ? true : null);
-            OnsetState onset = onsets.get(uuid);
-            data.set(base + "onset-sire", onset == null ? null : onset.sire().toString());
-            data.set(base + "onset-started", onset == null ? null : onset.startedAt());
-            java.util.List<Long> exp = exposures.get(uuid);
-            data.set(base + "exposure-times", exp == null || exp.isEmpty() ? null : new ArrayList<>(exp));
+        for (UUID uuid : new ArrayList<>(dirtyPlayers)) flushPlayer(uuid);
+        for (UUID cid : new ArrayList<>(dirtyCitizens)) flushCitizen(cid);
+    }
+
+    /** Full flush for plugin disable: every loaded record, dirty or not, settles to its own file. */
+    public void saveAll() {
+        for (UUID uuid : new ArrayList<>(loadedPlayers)) flushPlayer(uuid);
+        for (UUID cid : new ArrayList<>(loadedCitizens)) flushCitizen(cid);
+    }
+
+    private void flushPlayer(UUID uuid) {
+        if (!loadedPlayers.contains(uuid)) return;
+        RaceStore.PlayerRecord rec = recordFromMaps(uuid);
+        // A stateless record with no file yet writes nothing (no junk files
+        // for players who joined and left without ever interacting).
+        if (!rec.isEmpty() || store.playerFile(uuid).exists()) {
+            store.writePlayer(uuid, rec);
         }
-        data.set("citizen-onsets", null);
-        java.util.Set<UUID> citizenKeys = new HashSet<>();
-        citizenKeys.addAll(citizenOnsets.keySet());
-        citizenKeys.addAll(citizenExposures.keySet());
-        for (UUID cid : citizenKeys) {
-            String base = "citizen-onsets." + cid + ".";
-            OnsetState onset = citizenOnsets.get(cid);
-            if (onset != null) {
-                data.set(base + "sire", onset.sire().toString());
-                data.set(base + "started", onset.startedAt());
-            }
-            java.util.List<Long> exp = citizenExposures.get(cid);
-            if (exp != null && !exp.isEmpty()) data.set(base + "exposure-times", new ArrayList<>(exp));
+        dirtyPlayers.remove(uuid);
+    }
+
+    private void flushCitizen(UUID cid) {
+        if (!loadedCitizens.contains(cid)) return;
+        RaceStore.CitizenRecord rec = citizenRecordFromMaps(cid);
+        if (!rec.isEmpty() || store.citizenFile(cid).exists()) {
+            store.writeCitizen(cid, rec);
         }
-        data.set("lineage", null);
-        for (Map.Entry<UUID, LineageEntry> e : lineage.entrySet()) {
-            String base = "lineage." + e.getKey() + ".";
-            data.set(base + "sire", e.getValue().sire.toString());
-            data.set(base + "when", e.getValue().when);
-            data.set(base + "cured", e.getValue().cured);
-            data.set(base + "accidental", e.getValue().accidental ? true : null);
-            data.set(base + "ritual", e.getValue().ritual ? true : null);
-        }
-        try {
-            data.save(dataFile);
-        } catch (IOException ex) {
-            plugin.getLogger().warning("Could not save players.yml: " + ex.getMessage());
-        }
+        dirtyCitizens.remove(cid);
     }
 
     // ------------------------------------------------------------ base races
 
     public Race getRace(UUID uuid) {
+        ensureLoaded(uuid);
         return races.get(uuid);
     }
 
     public Race getRace(Player player) {
-        return races.get(player.getUniqueId());
+        return getRace(player.getUniqueId());
     }
 
     public boolean hasRace(Player player) {
-        return races.containsKey(player.getUniqueId());
+        return getRace(player) != null;
     }
 
     public void setRace(Player player, Race race, boolean giveKitIfFirst) {
@@ -323,7 +395,8 @@ public class RaceManager {
 
     public void setRace(Player player, Race race, Subrace subrace, boolean giveKitIfFirst) {
         UUID uuid = player.getUniqueId();
-        known.add(uuid);
+        ensureLoaded(uuid);
+        touch(uuid);
         races.put(uuid, race);
         pendingBaseChoice.remove(uuid);
         staged.remove(uuid);
@@ -347,22 +420,34 @@ public class RaceManager {
         save();
     }
 
-    /** Removes all race state for a player object going away (quit). */
+    /**
+     * A player object going away (quit): settle + save + evict (the Core
+     * lifecycle). This server owns the record while the player is online
+     * here; once saved at quit, their file is never touched again by this
+     * server until their next join — on either server.
+     */
     public void handleQuit(Player player) {
-        managedEffects.remove(player.getUniqueId());
-        drainDebt.remove(player.getUniqueId());
-        offers.remove(player.getUniqueId());
-        staged.remove(player.getUniqueId());
-        relapseStages.remove(player.getUniqueId());
+        UUID uuid = player.getUniqueId();
+        if (loadedPlayers.contains(uuid)) {
+            flushPlayer(uuid);
+            evictPlayer(uuid);
+        }
+        managedEffects.remove(uuid);
+        drainDebt.remove(uuid);
+        offers.remove(uuid);
+        staged.remove(uuid);
+        relapseStages.remove(uuid);
     }
 
     // --------------------------------------------------------------- subrace
 
     public Subrace getSubrace(UUID uuid) {
+        ensureLoaded(uuid);
         return subraces.get(uuid);
     }
 
     public boolean isVampire(UUID uuid) {
+        ensureLoaded(uuid);
         return subraces.get(uuid) == Subrace.VAMPIRE || races.get(uuid) == Race.VAMPIRE;
     }
 
@@ -377,6 +462,7 @@ public class RaceManager {
      * base race; null when the player has no base race yet.
      */
     public Race getEffectiveRace(UUID uuid) {
+        ensureLoaded(uuid);
         String id = SubraceLogic.effectiveRaceId(
                 races.get(uuid) == null ? null : races.get(uuid).name(),
                 subraces.get(uuid) == null ? null : subraces.get(uuid).name());
@@ -390,6 +476,7 @@ public class RaceManager {
 
     /** Bespoke variant id ("CURSED_TREANT"/"BLOOD_DEMON") or null. */
     public String variantOf(UUID uuid) {
+        ensureLoaded(uuid);
         Race base = races.get(uuid);
         Subrace sub = subraces.get(uuid);
         if (base == null || sub == null) return null;
@@ -406,6 +493,7 @@ public class RaceManager {
 
     /** Player-facing identity: "Cursed Treant", "Dwarf-Vampire", "Dwarf". */
     public String displayNameOf(UUID uuid) {
+        ensureLoaded(uuid);
         Race base = races.get(uuid);
         Subrace sub = subraces.get(uuid);
         if (base == null) {
@@ -423,6 +511,7 @@ public class RaceManager {
 
     /** The signature active currently holding the slot (subrace wins). */
     public String spellNameOf(UUID uuid) {
+        ensureLoaded(uuid);
         Race base = races.get(uuid);
         Subrace sub = subraces.get(uuid);
         if (base == null) return sub != null ? sub.getSignatureSpellName() : "";
@@ -436,6 +525,7 @@ public class RaceManager {
     }
 
     public boolean hasPendingBaseChoice(UUID uuid) {
+        ensureLoaded(uuid);
         return pendingBaseChoice.contains(uuid);
     }
 
@@ -460,8 +550,9 @@ public class RaceManager {
      */
     public boolean grantSubrace(UUID uuid, Subrace subrace, SubraceLogic.GrantSource source, UUID sire,
                                 boolean accidental) {
+        ensureLoaded(uuid);
         if (subrace == null || subraces.containsKey(uuid)) return false;
-        known.add(uuid);
+        touch(uuid);
         subraces.put(uuid, subrace);
         if (subrace == Subrace.VAMPIRE) {
             vampireHistory.add(uuid);
@@ -511,12 +602,14 @@ public class RaceManager {
      * the player carries neither the subrace nor an onset.
      */
     public boolean cureVampire(UUID uuid) {
+        ensureLoaded(uuid);
         boolean hadOnset = onsets.remove(uuid) != null;
-        if (hadOnset) exposures.remove(uuid);
+        if (hadOnset) { exposures.remove(uuid); touch(uuid); }
         if (subraces.get(uuid) != Subrace.VAMPIRE) {
             if (hadOnset) { save(); return true; }
             return false;
         }
+        touch(uuid);
         subraces.remove(uuid);
         relapseStages.remove(uuid);
         vampireSince.remove(uuid);
@@ -539,7 +632,9 @@ public class RaceManager {
 
     /** Ever carried the VAMPIRE subrace (lineage counts: a sire-line record IS vampire history). */
     public boolean hasVampireHistory(UUID uuid) {
-        return uuid != null && (vampireHistory.contains(uuid) || lineage.containsKey(uuid));
+        if (uuid == null) return false;
+        ensureLoaded(uuid);
+        return vampireHistory.contains(uuid) || lineage.containsKey(uuid);
     }
 
     /**
@@ -564,7 +659,7 @@ public class RaceManager {
         }
         if (!grantSubrace(uuid, Subrace.VAMPIRE, SubraceLogic.GrantSource.RELAPSE, null)) return false;
         LineageEntry entry = lineage.get(uuid);
-        if (entry != null && entry.cured) { entry.cured = false; save(); }
+        if (entry != null && entry.cured) { entry.cured = false; touch(uuid); save(); }
         relapseStages.remove(uuid);
         return true;
     }
@@ -603,19 +698,34 @@ public class RaceManager {
     // --------------------------------------------------------------- lineage
 
     public UUID sireOf(UUID uuid) {
+        ensureLoaded(uuid);
         LineageEntry e = lineage.get(uuid);
         return e == null ? null : e.sire;
     }
 
     public LineageEntry lineageOf(UUID uuid) {
+        ensureLoaded(uuid);
         return lineage.get(uuid);
     }
 
     public int progenyCount(UUID sire) {
-        int n = 0;
+        // Lineage lives in each progeny's own file now: count from disk,
+        // overlaid with this server's in-memory lineage (fresher for the
+        // players loaded here, whose latest grants may not be flushed yet).
+        Map<UUID, String> sireByProgeny = new HashMap<>();
+        for (UUID id : store.playerIds()) {
+            RaceStore.PlayerRecord rec = store.readPlayer(id);
+            if (rec != null && rec.hasLineage && rec.lineageSire != null) {
+                sireByProgeny.put(id, rec.lineageSire);
+            }
+        }
         for (Map.Entry<UUID, LineageEntry> entry : lineage.entrySet()) {
+            sireByProgeny.put(entry.getKey(), entry.getValue().sire.toString());
+        }
+        int n = 0;
+        for (Map.Entry<UUID, String> entry : sireByProgeny.entrySet()) {
             // A self-sire link (Door 4 ritual) is not progeny: nobody sires themselves.
-            if (entry.getValue().sire.equals(sire) && !entry.getKey().equals(sire)) n++;
+            if (entry.getValue().equals(sire.toString()) && !entry.getKey().equals(sire)) n++;
         }
         return n;
     }
@@ -654,7 +764,9 @@ public class RaceManager {
     }
 
     public void beginTurning(UUID target, UUID sire, long completesAt) {
+        ensureLoaded(target);
         pendingTurnings.put(target, new PendingTurning(sire, completesAt));
+        touch(target);
         save();
     }
 
@@ -672,6 +784,7 @@ public class RaceManager {
         for (Map.Entry<UUID, PendingTurning> e : new ArrayList<>(pendingTurnings.entrySet())) {
             if (SubraceLogic.turningComplete(now, e.getValue().completesAt())) {
                 pendingTurnings.remove(e.getKey());
+                touch(e.getKey());
                 if (grantSubrace(e.getKey(), Subrace.VAMPIRE,
                         SubraceLogic.GrantSource.TURNING, e.getValue().sire())) {
                     done.add(e.getKey());
@@ -697,30 +810,35 @@ public class RaceManager {
 
     /** Prior feedings this victim suffered inside the rolling window (BEFORE the next one). */
     public int exposureCount(UUID victim) {
+        ensureLoaded(victim);
         return SubraceLogic.countFeedingsInWindow(exposures.get(victim),
                 System.currentTimeMillis(), accidentalWindowMillis());
     }
 
     public int citizenExposureCount(UUID citizenId) {
+        ensureCitizenLoaded(citizenId);
         return SubraceLogic.countFeedingsInWindow(citizenExposures.get(citizenId),
                 System.currentTimeMillis(), accidentalWindowMillis());
     }
 
     /** Records one suffered feeding (player victim), pruning out-of-window stamps. */
     public void recordExposure(UUID victim, long whenMillis) {
+        ensureLoaded(victim);
         java.util.List<Long> list = exposures.computeIfAbsent(victim, k -> new ArrayList<>());
         list.add(whenMillis);
         long cutoff = whenMillis - accidentalWindowMillis();
         list.removeIf(ts -> ts <= cutoff);
-        known.add(victim);
+        touch(victim);
         save();
     }
 
     public void recordCitizenExposure(UUID citizenId, long whenMillis) {
+        ensureCitizenLoaded(citizenId);
         java.util.List<Long> list = citizenExposures.computeIfAbsent(citizenId, k -> new ArrayList<>());
         list.add(whenMillis);
         long cutoff = whenMillis - accidentalWindowMillis();
         list.removeIf(ts -> ts <= cutoff);
+        touchCitizen(citizenId);
         save();
     }
 
@@ -728,20 +846,22 @@ public class RaceManager {
     public boolean beginOnset(UUID victim, UUID sire) {
         if (isVampire(victim) || onsets.containsKey(victim)) return false;
         onsets.put(victim, new OnsetState(sire, System.currentTimeMillis()));
-        known.add(victim);
+        touch(victim);
         save();
         return true;
     }
 
     public boolean beginCitizenOnset(UUID citizenId, UUID sire) {
+        ensureCitizenLoaded(citizenId);
         if (citizenOnsets.containsKey(citizenId)) return false;
         citizenOnsets.put(citizenId, new OnsetState(sire, System.currentTimeMillis()));
+        touchCitizen(citizenId);
         save();
         return true;
     }
 
-    public OnsetState onsetOf(UUID uuid) { return onsets.get(uuid); }
-    public OnsetState citizenOnsetOf(UUID citizenId) { return citizenOnsets.get(citizenId); }
+    public OnsetState onsetOf(UUID uuid) { ensureLoaded(uuid); return onsets.get(uuid); }
+    public OnsetState citizenOnsetOf(UUID citizenId) { ensureCitizenLoaded(citizenId); return citizenOnsets.get(citizenId); }
 
     /** Stages completed so far (0..stages) for display; -1 when no onset runs. */
     public int onsetStageOf(UUID uuid) {
@@ -753,11 +873,13 @@ public class RaceManager {
 
     /** Death during onset cancels it: turning requires surviving (Door 3 survival rule). */
     public void cancelOnsetOnDeath(UUID victim) {
-        if (onsets.remove(victim) != null) save();
+        ensureLoaded(victim);
+        if (onsets.remove(victim) != null) { touch(victim); save(); }
     }
 
     public void cancelCitizenOnset(UUID citizenId) {
-        if (citizenOnsets.remove(citizenId) != null) save();
+        ensureCitizenLoaded(citizenId);
+        if (citizenOnsets.remove(citizenId) != null) { touchCitizen(citizenId); save(); }
     }
 
     /**
@@ -772,6 +894,7 @@ public class RaceManager {
             if (SubraceLogic.onsetComplete(e.getValue().startedAt(), now, onsetStagesCfg(), onsetStageMillisCfg())) {
                 onsets.remove(e.getKey());
                 exposures.remove(e.getKey());
+                touch(e.getKey());
                 if (grantSubrace(e.getKey(), Subrace.VAMPIRE,
                         SubraceLogic.GrantSource.ACCIDENTAL_FEEDING, e.getValue().sire(), true)) {
                     done.add(e.getKey());
@@ -796,6 +919,7 @@ public class RaceManager {
     public void completeCitizenOnset(UUID citizenId) {
         citizenOnsets.remove(citizenId);
         citizenExposures.remove(citizenId);
+        touchCitizen(citizenId);
         save();
     }
 
@@ -803,21 +927,26 @@ public class RaceManager {
 
     /** A blood drink takes hold: the Blood Demon's water tolerance starts now. */
     public void grantWard(UUID uuid) {
+        ensureLoaded(uuid);
         long minutes = plugin.getConfig().getLong("blood-demon.ward-minutes", 5L);
         wardExpiry.put(uuid, SubraceLogic.wardExpiry(System.currentTimeMillis(), minutes));
+        touch(uuid);
         save();
     }
 
     public boolean isWarded(UUID uuid) {
+        ensureLoaded(uuid);
         return SubraceLogic.wardActive(System.currentTimeMillis(), wardExpiry.getOrDefault(uuid, 0L));
     }
 
     public long wardRemainingSeconds(UUID uuid) {
+        ensureLoaded(uuid);
         long left = wardExpiry.getOrDefault(uuid, 0L) - System.currentTimeMillis();
         return left <= 0 ? 0 : (left + 999) / 1000;
     }
 
     public long wardExpiryOf(UUID uuid) {
+        ensureLoaded(uuid);
         return wardExpiry.getOrDefault(uuid, 0L);
     }
 
@@ -1051,6 +1180,7 @@ public class RaceManager {
 
     public void refreshAllOnline() {
         for (Player p : Bukkit.getOnlinePlayers()) {
+            loadPlayerFresh(p.getUniqueId());
             applyAttributes(p);
             updateTabPrefix(p);
         }
