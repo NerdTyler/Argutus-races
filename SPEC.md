@@ -186,6 +186,15 @@ CONFLICT TABLE (per axis, no blanket rule):
 | Night senses | SUBRACE |
 | Feeding (blood) | SUBRACE |
 | Everything else (size, diet breadth, craft/mining/flight axes, homeland affinity beyond shade) | HOST race |
+THE NETHER RULE (Tyler 2026-11-27 18:00: "Vampire skills
+work in the nether still always on"): the Nether has no
+day/night cycle, and for ANY vampire — any base race carrying
+the subrace — the NIGHT PACKAGE reads ALWAYS-ON there: night
+Strength/Speed/Night Vision active and hunger does not
+drain, for as long as they remain in the Nether. It is the
+vampire's native dark. (Same-level effects never stack with
+themselves: the Blood Demon's own Demon Nether Strength I
+and the package's Strength I are still just Strength I.)
 CONSEQUENCES: (1) the VAMPIRE-DWARF FORK IS DISSOLVED — closed,
 no two-race stacking, no curated hybrid; Dwarf-Vampire is just
 the overlay. (2) The old Races<->Vampirism-mod link plan
@@ -391,13 +400,14 @@ standing/faith math only). Scope line, not a bug.
 
 The overlay model gains a BESPOKE VARIANT registry: combinations
 whose parent mechanics DIRECTLY contradict don't stack — they're
-designed as a third thing descended from both. First (and
-currently only) entry: TREANT x VAMPIRE = the CURSED TREANT.
-Until its sheet is APPROVED by Tyler, Treant+Vampire is BLOCKED
-at selection and at turning with an honest in-GUI note ("This
-combination takes a cursed form that is still being designed").
-The other combinations ship without it — the subrace release is
-not held hostage to one sheet.
+designed as a third thing descended from both. Entries: TREANT
+x VAMPIRE = the CURSED TREANT (Tyler 2026-11-27) and DEMON x
+VAMPIRE = the BLOOD DEMON (Tyler 2026-11-27 17:55: "Blood
+demon"). Until a variant's sheet is APPROVED by Tyler, that
+combination is BLOCKED at selection and at turning with an
+honest in-GUI note ("This combination takes a cursed form that
+is still being designed"). The other combinations ship without
+them — the subrace release is not held hostage to one sheet.
 
 ### CURSED TREANT — DRAFT SHEET (APPROVAL-GATED: no runtime until Tyler approves)
 
@@ -466,6 +476,124 @@ burns longer; axes deal +25% damage to it. The counters are
 the sheet's honesty: the night tree still fears the axe and
 the torch, exactly like its un-cursed parent.
 
+### BLOOD DEMON — DRAFT SHEET (APPROVAL-GATED: no runtime until Tyler approves)
+
+WHY IT EXISTS: two of the Demon's core facts collide with the
+vampire package's core survival rule. The package names WATER
+as a sun refuge; to a Demon, water is ACID — the refuge every
+other vampire dives into would kill this one. And the escape
+hatch that looks obvious is not one: vampire sun damage is
+explicitly NOT fire damage, so the Demon's fire/lava immunity
+does not cover daylight. No stacking rule resolves either; the
+turning TWISTS the demon instead. (Tyler 2026-11-27 17:55:
+"Blood demon" — this sheet is the designed reading of that
+ruling, draft until he approves it.)
+THE UNIFIED LOOP (the whole sheet hangs on this): DAY = burn
+and shelter, like every vampire — its free shelter is
+brimstone, and its water shelter is BLOOD-PRICED (see
+BLOOD-WARD below). NIGHT, the NETHER, and anywhere lava
+runs = feed and hunt. Blood is the variant's master resource:
+it is food, and it is also the ONLY key to water. Counters
+stay legible: daylight and unwarded rain will hurt it; fire
+will NOT help you — fire is its home. It is the vampire the
+sun can still burn and the lake saves only when it has fed.
+SUN AXIS [parent: Vampire sunlight] — the package wins,
+unchanged: damage over time in direct sun (NO fire/ignition —
+stated in the parent sheet and load-bearing here), prevented
+by shade or a worn helmet, exactly per the package. The
+Demon's fire/lava immunity does NOT apply: sun damage is not
+fire damage, and this sheet does not quietly reclassify it.
+Daylight hurts the Blood Demon exactly as much as any other
+vampire. That is deliberate — a variant that deletes the sun
+axis deletes the vampire.
+REFUGE — THE ELEMENT SWAPS [parents: Vampire sunlight "shade,
+water, or a worn helmet prevents it" + Demon "fully immune to
+fire and lava (swims in lava)"] — LAVA is its free refuge:
+fully submerged in lava, the Blood Demon is out of the sun's
+reach exactly as a submerged vampire is in water — same rule,
+flipped element — and the Demon's own immunity is what makes
+the refuge survivable. The WATER refuge is not removed; it
+is GATED behind the BLOOD-WARD (see below) — a Blood Demon
+may shelter in water like any other vampire, but only while
+a fresh drink lasts. Shade and helmet refuges stand
+unchanged. The NETHER is its second daylight answer [parent:
+Demon "Strength I while in the Nether"]: no sun burns there
+at all, so a Blood Demon caught by dawn can do what no other
+vampire can — step sideways into a sunless world where it is
+stronger, not merely safe.
+WATER IS ACID [parent: Demon con] — retained as the DEFAULT
+state: damage over time while in water or out in rain; splash
+water bottles also hurt. The one door through it is the
+blood-ward, below. SYMMETRY (stated for the approval pass):
+a rainstorm is the Cursed Treant's safest daytime and the
+Blood Demon's worst weather — unless it has fed first — and
+both facts are readable at a glance by anyone hunting either
+of them.
+BLOOD-WARD [Tyler 2026-11-27 17:57: "Blood Demon can drink
+blood to gain the ability to go in water otherwise they
+cannot"] — DESIGNED trait, the variant's answer to the
+water paradox: DRINKING BLOOD grants WATER TOLERANCE. Each
+successful blood drink (the standard bite, see FEEDING)
+grants or refreshes the ward for a config duration
+(blood-demon.ward-minutes, proposed default 5). WHILE WARDED:
+water and rain deal it no damage, splash water is harmless,
+and water counts as a normal vampire sun-refuge. UNWARDED:
+WATER IS ACID applies in full — no partial credit, no grace
+dip. The ward's state is visible to the player (status shown
+in the race info/GUI; expiry is never a surprise death — a
+warning pulse as the ward runs out is part of the trait).
+Blood is therefore food AND passport: a Blood Demon manages
+its feeding not only to eat but to cross rivers, shelter in
+lakes at dawn, and walk out into rain. A starving Blood
+Demon is a landlocked one.
+FIRE AND LAVA [parent: Demon "fully immune to fire and lava"]
+— retained UNCHANGED: it swims in lava and walks through
+flame. Scope limit, stated plainly: this immunity covers fire
+and lava ONLY — it is not sun protection (see SUN AXIS) and
+not water protection (see WATER IS ACID).
+FEEDING [parent: Vampire Blood Feeding] — UNCHANGED, word for
+word: the standard empty-hand bite, same numbers (2 hunger +
+saturation from a living mob, TRANSFER from a player, 2s
+cooldown, undead give nothing, vampires cannot feed on
+vampires). Blood is native to both parents; the bite itself
+needed no designing — but for THIS variant every successful
+drink also grants the BLOOD-WARD (above), which is where the
+bite earns its second job. Hunger does not drain at night [parent:
+Vampire]. Normal food restores 50% [parent: Vampire food
+penalty] — retained as the package states it: no parent
+contradiction on the food axis, so — unlike the Cursed
+Treant — this sheet hardens nothing.
+NIGHT PACKAGE [parent: Vampire night traits] — Strength I,
+Speed I, Night Vision at night; lifesteal 20% of melee
+damage; hostile mobs do not target it (undead trait); cannot
+sleep.
+DEMONIC BODY [parents: Demon pros/cons] — melee hits set
+targets on fire, retained (a separate channel from lifesteal,
+as in both parents — burning prey still feeds the bite and
+the lifesteal). Slowness I in cold (snow/ice) biomes, retained
+unchanged: the conflict table gives everything else to the
+host, and neither trait touches a vampire axis.
+SIGNATURE ACTIVE [parent: the slot rule + Demon FLAME LEAP]
+— the slot rule holds: SUMMON THRALL, as for every vampire;
+Flame Leap is lost while the subrace is carried and restored
+on cure, per the general corollary. Checked for contradiction
+and none found (Flame Leap's arrival ignition has no
+interaction with the thrall slot or pool) — nothing flagged,
+nothing silently redesigned.
+NETHER CLOCK — RESOLVED (Tyler 2026-11-27 18:00: vampire
+skills in the Nether are always on): the vampire NIGHT
+PACKAGE reads ALWAYS-ON in the Nether per THE NETHER RULE
+(subrace section) — night Strength/Speed/Night Vision and no
+hunger drain hold for the entire stay, and the Demon's own
+Strength I in the Nether is the same effect at the same
+level (no stacking past Strength I). A Blood Demon in the
+Nether is permanently in its night state. Intended: the
+Nether is its home water.
+APPROVAL GATE: BLOOD DEMON IS DRAFT — Demon+Vampire remains
+BLOCKED at selection and at turning until Tyler approves this
+sheet; the rest of the Races subrace release is not held
+hostage to it.
+
 ### CONTRADICTION AUDIT — every base race x Vampire (2026-11-27)
 
 Method: check the sun axis, feeding axis, sleep axis, and
@@ -481,9 +609,11 @@ and redundancies are NOT contradictions and are cleared.
 | Halfling x Vampire | CLEARED | No axis conflicts. |
 | Tiefling x Vampire | CLEARED | Freeze axis untouched by the package; potion penalty and lifesteal are different channels. |
 | Merfolk x Vampire | CLEARED | Water is the vampire's sun refuge AND the merfolk's home — synergy, not contradiction; dry-out clock unaffected. |
-| Demon x Vampire | FLAGGED | The vampire package names WATER as a sun refuge; the Demon's core con makes water acid — that refuge does not exist for a Demon-Vampire (shade/helmet remain). One vampire mitigation negated by the host's core con. PUT TO TYLER — no design proposed, nothing built. |
+| Demon x Vampire | BESPOKE | Water refuge negated by the Demon's acid con, and sun damage is not fire damage so lava immunity is no daylight answer. PUT TO TYLER 2026-11-27; ruled the same day 17:55 ("Blood demon") — designed as the BLOOD DEMON, draft above, approval-gated. |
 | Aarakocra x Vampire | CLEARED | Flight hunger runs on the hunger bar, which blood feeding fills; no axis negated. (Sleep axis resolves to the subrace per the conflict table.) |
 | Treant x Vampire | BESPOKE | Direct sun contradiction (photosynthesis vs sun damage) — designed as the CURSED TREANT, draft above, approval-gated. |
-Only the Cursed Treant is pre-authorized for bespoke design.
-Flagged pairs are put to Tyler with the contradiction named —
-never silently stacked, never silently designed around.
+Two bespoke designs are authorized: the Cursed Treant (Tyler
+2026-11-27) and the Blood Demon (Tyler 2026-11-27 17:55), each
+approval-gated on its own sheet. Flagged pairs are put to Tyler
+with the contradiction named — never silently stacked, never
+silently designed around.

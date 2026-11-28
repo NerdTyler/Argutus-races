@@ -1,5 +1,6 @@
 package com.argutus.races;
 
+import com.argutus.races.hook.NpcsHook;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Bukkit;
@@ -7,15 +8,17 @@ import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.TabCompleter;
+import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
+import org.bukkit.util.RayTraceResult;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
 
 public class RaceCommand implements CommandExecutor, TabCompleter {
-
-    private static final String USAGE = "Usage: /race <menu|select|help|perks|info|set|reload>";
 
     private final ArgutusRaces plugin;
 
@@ -30,228 +33,636 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
         if (args.length == 0) {
-            if (sender instanceof Player player) {
-                if (manager().hasRace(player)) {
-                    showHelp(sender);
-                } else {
-                    plugin.getMenuManager().openPickMenu(player);
-                }
-            } else {
-                sender.sendMessage(USAGE);
-            }
-            return true;
+            return handleHelp(sender);
         }
+        return switch (args[0].toLowerCase(Locale.ROOT)) {
+            case "menu" -> handleMenu(sender);
+            case "select" -> handleSelect(sender, args);
+            case "confirm" -> handleConfirm(sender);
+            case "help" -> handleHelp(sender);
+            case "perks" -> handlePerks(sender);
+            case "info" -> handleInfo(sender, args);
+            case "spell" -> handleSpell(sender);
+            case "turn" -> handleTurn(sender, args);
+            case "accept" -> handleAccept(sender);
+            case "decline" -> handleDecline(sender);
+            case "cure" -> handleCure(sender, args);
+            case "set" -> handleSet(sender, args);
+            case "reload" -> handleReload(sender);
+            default -> handleHelp(sender);
+        };
+    }
 
-        switch (args[0].toLowerCase(Locale.ROOT)) {
-            case "menu" -> {
-                if (!(sender instanceof Player player)) {
-                    sender.sendMessage("Only players can open the race menu.");
-                    return true;
-                }
-                if (manager().hasRace(player)) {
-                    sender.sendMessage(Component.text(
-                            "You already have a race. Only an admin can change it.", NamedTextColor.RED));
-                } else {
-                    plugin.getMenuManager().openPickMenu(player);
-                }
-            }
-            case "select" -> {
-                if (!(sender instanceof Player player)) {
-                    sender.sendMessage("Only players can use /race select.");
-                    return true;
-                }
-                Race current = manager().getRace(player);
-                if (current != null) {
-                    sender.sendMessage(Component.text("You are already a ", NamedTextColor.RED)
-                            .append(Component.text(current.getDisplayName(), current.getColor()))
-                            .append(Component.text(". Race changes are admin-only.", NamedTextColor.RED)));
-                    return true;
-                }
-                if (args.length >= 2) {
-                    Race race = Race.fromName(args[1]);
-                    if (race == null) {
-                        sender.sendMessage(Component.text("Unknown race: " + args[1], NamedTextColor.RED));
-                        sender.sendMessage(Component.text("Valid races: " + validRaceList(),
-                                NamedTextColor.GRAY));
-                        return true;
-                    }
-                    manager().setRace(player, race, true);
-                    sender.sendMessage(Component.text("You are now a ", NamedTextColor.GREEN)
-                            .append(Component.text(race.getDisplayName(), race.getColor()))
-                            .append(Component.text("!", NamedTextColor.GREEN)));
-                    sender.sendMessage(Component.text("  Spell: " + race.getSpellName()
-                            + " - sneak + right-click with an empty hand to cast.",
-                            NamedTextColor.LIGHT_PURPLE));
-                    sender.sendMessage(Component.text("  Headline perk: " + race.getPros()[0],
-                            NamedTextColor.GREEN));
-                } else {
-                    plugin.getMenuManager().openPickMenu(player);
-                }
-            }
-            case "help", "perks" -> {
-                if (args.length >= 2) {
-                    Race race = Race.fromName(args[1]);
-                    if (race == null) {
-                        sender.sendMessage(Component.text("Unknown race: " + args[1]
-                                + " - try /race help for the list.", NamedTextColor.RED));
-                        return true;
-                    }
-                    showRaceHelp(sender, race);
-                } else {
-                    showHelp(sender);
-                }
-            }
-            case "info" -> {
-                if (args.length >= 2) {
-                    if (!sender.hasPermission("argutusraces.admin")) {
-                        sender.sendMessage(Component.text(
-                                "You can only view your own race info.", NamedTextColor.RED));
-                        return true;
-                    }
-                    Player target = Bukkit.getPlayerExact(args[1]);
-                    if (target == null) {
-                        sender.sendMessage(Component.text("Player not found (must be online): " + args[1],
-                                NamedTextColor.RED));
-                        return true;
-                    }
-                    showInfo(sender, target);
-                } else if (sender instanceof Player player) {
-                    showInfo(sender, player);
-                } else {
-                    sender.sendMessage("Usage: /race info <player>");
-                }
-            }
-            case "set" -> {
-                if (!sender.hasPermission("argutusraces.admin")) {
-                    sender.sendMessage(Component.text("You need the argutusraces.admin permission.",
-                            NamedTextColor.RED));
-                    return true;
-                }
-                if (args.length < 3) {
-                    sender.sendMessage("Usage: /race set <player> <race>");
-                    return true;
-                }
-                Player target = Bukkit.getPlayerExact(args[1]);
-                if (target == null) {
-                    sender.sendMessage(Component.text("Player not found (must be online): " + args[1],
-                            NamedTextColor.RED));
-                    return true;
-                }
-                Race race = Race.fromName(args[2]);
-                if (race == null) {
-                    sender.sendMessage(Component.text("Unknown race: " + args[2], NamedTextColor.RED));
-                    return true;
-                }
-                manager().setRace(target, race, true);
-                sender.sendMessage(Component.text(target.getName() + " is now a ", NamedTextColor.GREEN)
-                        .append(Component.text(race.getDisplayName(), race.getColor())));
-                target.sendMessage(Component.text("An admin has set your race to ", NamedTextColor.GOLD)
-                        .append(Component.text(race.getDisplayName(), race.getColor())));
-            }
-            case "reload" -> {
-                if (!sender.hasPermission("argutusraces.admin")) {
-                    sender.sendMessage(Component.text("You need the argutusraces.admin permission.",
-                            NamedTextColor.RED));
-                    return true;
-                }
-                plugin.reloadConfig();
-                manager().refreshAllOnline();
-                sender.sendMessage(Component.text("ArgutusRaces config reloaded; attributes reapplied.",
-                        NamedTextColor.GREEN));
-            }
-            default -> sender.sendMessage(USAGE);
+    // ------------------------------------------------------------------ help
+
+    private boolean handleHelp(CommandSender sender) {
+        sender.sendMessage(Component.text("=== Argutus Races ===", NamedTextColor.GOLD));
+        sender.sendMessage(Component.text("/race menu", NamedTextColor.YELLOW)
+                .append(Component.text(" - open the race picker (GUI)", NamedTextColor.GRAY)));
+        sender.sendMessage(Component.text("/race select <race> [vampire]", NamedTextColor.YELLOW)
+                .append(Component.text(" - stage a race choice; /race confirm applies it", NamedTextColor.GRAY)));
+        sender.sendMessage(Component.text("/race perks", NamedTextColor.YELLOW)
+                .append(Component.text(" - your race's traits (incl. subrace)", NamedTextColor.GRAY)));
+        sender.sendMessage(Component.text("/race info [player]", NamedTextColor.YELLOW)
+                .append(Component.text(" - race, subrace, effective race, lineage", NamedTextColor.GRAY)));
+        sender.sendMessage(Component.text("/race spell", NamedTextColor.YELLOW)
+                .append(Component.text(" - cast your signature ability (left-click also works)", NamedTextColor.GRAY)));
+        sender.sendMessage(Component.text("/race turn [player]", NamedTextColor.YELLOW)
+                .append(Component.text(" - offer the turning (vampires; no target = the citizen you face)", NamedTextColor.GRAY)));
+        sender.sendMessage(Component.text("/race accept / /race decline", NamedTextColor.YELLOW)
+                .append(Component.text(" - answer a turning offer", NamedTextColor.GRAY)));
+        sender.sendMessage(Component.text("/race cure", NamedTextColor.YELLOW)
+                .append(Component.text(" - how the Vampire subrace is lifted (faith rite)", NamedTextColor.GRAY)));
+        if (sender.hasPermission("argutusraces.admin")) {
+            sender.sendMessage(Component.text("/race set <player> <race> [vampire]", NamedTextColor.YELLOW)
+                    .append(Component.text(" - admin: set a player's race (and subrace)", NamedTextColor.GRAY)));
+            sender.sendMessage(Component.text("/race cure <player>", NamedTextColor.YELLOW)
+                    .append(Component.text(" - admin: lift a player's Vampire subrace directly", NamedTextColor.GRAY)));
+            sender.sendMessage(Component.text("/race reload", NamedTextColor.YELLOW)
+                    .append(Component.text(" - admin: reload config and player data", NamedTextColor.GRAY)));
         }
         return true;
     }
 
-    private String validRaceList() {
-        List<String> names = new ArrayList<>();
-        for (Race race : Race.values()) {
-            names.add(race.name().toLowerCase(Locale.ROOT));
+    // ------------------------------------------------------------------ menu
+
+    private boolean handleMenu(CommandSender sender) {
+        if (!(sender instanceof Player player)) {
+            sender.sendMessage(Component.text("Only players can open the menu.", NamedTextColor.RED));
+            return true;
         }
-        return String.join(", ", names);
+        plugin.getMenuManager().openPickMenu(player);
+        return true;
     }
 
-    private void showHelp(CommandSender sender) {
-        sender.sendMessage(Component.text("=== Argutus Races ===", NamedTextColor.GOLD));
-        for (Race race : Race.values()) {
-            sender.sendMessage(Component.text(race.getDisplayName(), race.getColor())
-                    .append(Component.text(" - " + race.getTagline(), NamedTextColor.GRAY)));
+    // -------------------------------------------------------- select/confirm
+
+    private boolean handleSelect(CommandSender sender, String[] args) {
+        if (!(sender instanceof Player player)) {
+            sender.sendMessage(Component.text("Only players can select a race.", NamedTextColor.RED));
+            return true;
         }
-        sender.sendMessage(Component.text(
-                "/race select - pick your race (first time only; changes are admin-only)",
-                NamedTextColor.YELLOW));
-        sender.sendMessage(Component.text(
-                "/race help <race> - full rundown of a race's perks, weaknesses and spell",
-                NamedTextColor.YELLOW));
-        sender.sendMessage(Component.text("/race info - your current race", NamedTextColor.YELLOW));
-        sender.sendMessage(Component.text(
-                "Cast your spell: sneak + right-click with an empty hand.", NamedTextColor.GRAY));
+        if (manager().hasRace(player) && !manager().hasPendingBaseChoice(player.getUniqueId())) {
+            player.sendMessage(Component.text("You already have a race — choices are permanent.", NamedTextColor.RED));
+            return true;
+        }
+        if (args.length < 2) {
+            player.sendMessage(Component.text("Usage: /race select <race> [vampire]", NamedTextColor.YELLOW));
+            return true;
+        }
+        if (args[1].equalsIgnoreCase("vampire")) {
+            player.sendMessage(Component.text(
+                    "Vampirism is a SUBRACE, not a race. Pick the race underneath it: "
+                            + "/race select <race> vampire — or open /race menu and choose the Vampire entry.",
+                    NamedTextColor.DARK_RED));
+            return true;
+        }
+        Race race = Race.fromName(args[1]);
+        if (race == null || race == Race.VAMPIRE) {
+            player.sendMessage(Component.text("Unknown race. Try /race menu to see them all.", NamedTextColor.RED));
+            return true;
+        }
+        Subrace subrace = null;
+        if (args.length >= 3 && args[2].equalsIgnoreCase("vampire")) {
+            subrace = Subrace.VAMPIRE;
+        } else if (manager().hasPendingBaseChoice(player.getUniqueId())) {
+            subrace = Subrace.VAMPIRE; // the carried subrace stays through the owed choice
+        }
+        manager().stageSelection(player.getUniqueId(), new RaceManager.StagedSelection(race, subrace));
+        player.sendMessage(Component.text("Staged: " + SubraceLogic.displayName(race.getDisplayName(),
+                subrace == null ? null : subrace.getDisplayName(),
+                SubraceLogic.bespokeVariant(race.name(), subrace == null ? null : subrace.name())),
+                NamedTextColor.GOLD));
+        if (subrace != null) {
+            // The override is stated BEFORE commitment (SPEC slot rule).
+            player.sendMessage(Component.text(
+                    "Carrying the Vampire subrace means Summon Thrall REPLACES " + race.getSpellName()
+                            + " in your signature slot, the sun burns you, beds refuse you, and only a "
+                            + "faith rite at a church can lift it.", NamedTextColor.DARK_RED));
+        }
+        player.sendMessage(Component.text("Type /race confirm to lock it in (permanent).", NamedTextColor.YELLOW));
+        return true;
     }
 
-    private void showRaceHelp(CommandSender sender, Race race) {
-        sender.sendMessage(Component.text("=== " + race.getDisplayName() + " ===", race.getColor()));
-        sender.sendMessage(Component.text(race.getTagline(), NamedTextColor.GRAY));
-        for (String pro : race.getPros()) {
-            sender.sendMessage(Component.text("  + " + pro, NamedTextColor.GREEN));
+    private boolean handleConfirm(CommandSender sender) {
+        if (!(sender instanceof Player player)) {
+            sender.sendMessage(Component.text("Only players can confirm a race.", NamedTextColor.RED));
+            return true;
         }
-        for (String con : race.getCons()) {
-            sender.sendMessage(Component.text("  - " + con, NamedTextColor.RED));
+        RaceManager.StagedSelection staged = manager().stagedOf(player.getUniqueId());
+        if (staged == null) {
+            player.sendMessage(Component.text("Nothing staged. Use /race select <race> [vampire] or /race menu.",
+                    NamedTextColor.YELLOW));
+            return true;
         }
-        sender.sendMessage(Component.text("  Spell: " + race.getSpellName() + " - " + race.getSpellDesc(),
-                NamedTextColor.LIGHT_PURPLE));
-        for (String note : race.getNotes()) {
-            sender.sendMessage(Component.text("  * " + note, NamedTextColor.GRAY));
+        if (manager().hasRace(player) && !manager().hasPendingBaseChoice(player.getUniqueId())) {
+            manager().clearStaged(player.getUniqueId());
+            player.sendMessage(Component.text("You already have a race — choices are permanent.", NamedTextColor.RED));
+            return true;
         }
+        manager().setRace(player, staged.race(), staged.subrace(), true);
+        player.sendMessage(Component.text(
+                "You are now a " + manager().displayNameOf(player.getUniqueId()) + "!",
+                manager().colorOf(player.getUniqueId())));
+        if (staged.subrace() != null) {
+            player.sendMessage(Component.text(
+                    "The Vampire subrace rides with you. Summon Thrall holds your signature slot; "
+                            + "a faith rite at a church is the only cure.", NamedTextColor.DARK_RED));
+        }
+        return true;
     }
 
-    private void showInfo(CommandSender viewer, Player target) {
-        Race race = manager().getRace(target);
+    // ----------------------------------------------------------------- perks
+
+    private boolean handlePerks(CommandSender sender) {
+        if (!(sender instanceof Player player)) {
+            sender.sendMessage(Component.text("Only players have perks.", NamedTextColor.RED));
+            return true;
+        }
+        Race race = manager().getRace(player);
         if (race == null) {
-            viewer.sendMessage(Component.text(target.getName() + " has not picked a race yet.",
-                    NamedTextColor.GRAY));
-            return;
+            player.sendMessage(Component.text("You have no race yet. Use /race menu.", NamedTextColor.YELLOW));
+            return true;
         }
-        viewer.sendMessage(Component.text(target.getName() + " - ", NamedTextColor.WHITE)
-                .append(Component.text(race.getDisplayName(), race.getColor())));
+        player.sendMessage(Component.text("=== " + manager().displayNameOf(player.getUniqueId())
+                + " ===", manager().colorOf(player.getUniqueId())));
+        player.sendMessage(Component.text(race.getTagline(), NamedTextColor.GRAY));
+        player.sendMessage(Component.text("Ability: " + manager().spellNameOf(player.getUniqueId())
+                + " — " + (manager().isVampire(player)
+                        ? Subrace.VAMPIRE.getSignatureSpellDesc() : race.getSpellDesc()), NamedTextColor.AQUA));
         for (String pro : race.getPros()) {
-            viewer.sendMessage(Component.text("  + " + pro, NamedTextColor.GREEN));
+            player.sendMessage(Component.text("+ " + pro, NamedTextColor.GREEN));
         }
         for (String con : race.getCons()) {
-            viewer.sendMessage(Component.text("  - " + con, NamedTextColor.RED));
+            player.sendMessage(Component.text("- " + con, NamedTextColor.RED));
         }
-        long cd = plugin.getSpellManager().cooldownRemainingSeconds(target);
-        viewer.sendMessage(Component.text("  Spell: " + race.getSpellName()
-                + (cd > 0 ? " (cooldown " + cd + "s)" : " (ready)"), NamedTextColor.LIGHT_PURPLE));
+        if (manager().isVampire(player)) {
+            player.sendMessage(Component.text("--- Vampire subrace (the package rides on top) ---", NamedTextColor.DARK_RED));
+            for (String line : List.of(
+                    "Sun burns you in open sky (shade, water, rain or a helmet shelter you)",
+                    "Beds refuse you; phantoms never hunt you",
+                    "Night: Strength I, Speed I, Night Vision — always-on in the Nether",
+                    "Right-click a living creature to drink: blood feeds, food counts half",
+                    "Melee hits steal life; mobs ignore you unless you provoke them",
+                    "Signature slot: Summon Thrall replaces your base race's active")) {
+                player.sendMessage(Component.text(line, NamedTextColor.GRAY));
+            }
+            String variant = manager().variantOf(player.getUniqueId());
+            if ("CURSED_TREANT".equals(variant)) {
+                player.sendMessage(Component.text("CURSED TREANT: you feed on moonlight and blood — food is nothing. "
+                        + "Grave Bloom replaces Verdant Presence; rain still mends you; the sun axis is lost outright.",
+                        NamedTextColor.DARK_GREEN));
+            } else if ("BLOOD_DEMON".equals(variant)) {
+                long warnSecs = plugin.getConfig().getLong("blood-demon.ward-warn-seconds", 30L);
+                player.sendMessage(Component.text("BLOOD DEMON: the sun burns you (it is not fire — your immunity "
+                        + "does not apply); lava is your free refuge; drinking blood raises the BLOOD-WARD — "
+                        + plugin.getConfig().getLong("blood-demon.ward-minutes", 5L)
+                        + " minutes of water tolerance, warned " + warnSecs + "s before it fades. "
+                        + "In the Nether your night package never sleeps.", NamedTextColor.DARK_PURPLE));
+            }
+            player.sendMessage(Component.text("Cure: a faith rite at a church only (/race cure).", NamedTextColor.GOLD));
+        }
+        return true;
     }
+
+    // ------------------------------------------------------------------ info
+
+    private boolean handleInfo(CommandSender sender, String[] args) {
+        Player target;
+        if (args.length >= 2) {
+            target = Bukkit.getPlayerExact(args[1]);
+            if (target == null) {
+                sender.sendMessage(Component.text("Player not found: " + args[1], NamedTextColor.RED));
+                return true;
+            }
+        } else if (sender instanceof Player p) {
+            target = p;
+        } else {
+            sender.sendMessage(Component.text("Usage: /race info <player>", NamedTextColor.YELLOW));
+            return true;
+        }
+        UUID uuid = target.getUniqueId();
+        Race race = manager().getRace(target);
+        if (race == null && manager().getSubrace(uuid) == null) {
+            sender.sendMessage(Component.text(target.getName() + " has not chosen a race yet.", NamedTextColor.GRAY));
+            return true;
+        }
+        sender.sendMessage(Component.text("=== " + target.getName() + " ===", NamedTextColor.GOLD));
+        sender.sendMessage(Component.text("Identity: " + manager().displayNameOf(uuid), manager().colorOf(uuid)));
+        if (race != null) {
+            sender.sendMessage(Component.text("Base race: " + race.getDisplayName(), NamedTextColor.GRAY));
+        }
+        Subrace sub = manager().getSubrace(uuid);
+        sender.sendMessage(Component.text("Subrace: " + (sub == null ? "none" : sub.getDisplayName()),
+                NamedTextColor.GRAY));
+        Race effective = manager().getEffectiveRace(uuid);
+        sender.sendMessage(Component.text("Effective race (Subrace Unity): "
+                + (effective == null ? "—" : effective.getDisplayName()), NamedTextColor.GRAY));
+        sender.sendMessage(Component.text("Signature active: " + manager().spellNameOf(uuid), NamedTextColor.AQUA));
+        if (manager().isVampire(target)) {
+            long since = manager().vampireSinceMillis(uuid);
+            if (since > 0) {
+                long days = (System.currentTimeMillis() - since) / 86_400_000L;
+                sender.sendMessage(Component.text("Vampire for " + days + " day(s).", NamedTextColor.DARK_RED));
+            }
+            UUID sire = manager().sireOf(uuid);
+            if (sire != null) {
+                String sireName = Bukkit.getOfflinePlayer(sire).getName();
+                sender.sendMessage(Component.text("Sire: " + (sireName == null ? sire.toString() : sireName)
+                        + (manager().lineageOf(uuid) != null && manager().lineageOf(uuid).cured
+                        ? " (this line was cured once)" : ""), NamedTextColor.DARK_RED));
+            }
+            int progeny = manager().progenyCount(uuid);
+            if (progeny > 0) {
+                sender.sendMessage(Component.text("Progeny turned: " + progeny, NamedTextColor.DARK_RED));
+            }
+            if (manager().isBloodDemon(uuid)) {
+                sender.sendMessage(Component.text(manager().isWarded(uuid)
+                        ? "Blood-ward: ACTIVE (" + manager().wardRemainingSeconds(uuid) + "s left)"
+                        : "Blood-ward: DOWN — water is acid until you drink.", NamedTextColor.DARK_PURPLE));
+            }
+            RaceManager.PendingTurning turning = manager().pendingTurningOf(uuid);
+            if (turning != null) {
+                long secs = Math.max(0, (turning.completesAt() - System.currentTimeMillis()) / 1000);
+                sender.sendMessage(Component.text("A turning is in progress (" + secs + "s to go).",
+                        NamedTextColor.DARK_RED));
+            }
+        }
+        if (manager().hasPendingBaseChoice(uuid)) {
+            sender.sendMessage(Component.text("Owes a base-race choice (subrace migration) — /race menu.",
+                    NamedTextColor.YELLOW));
+        }
+        return true;
+    }
+
+    // ----------------------------------------------------------------- spell
+
+    private boolean handleSpell(CommandSender sender) {
+        if (!(sender instanceof Player player)) {
+            sender.sendMessage(Component.text("Only players can cast.", NamedTextColor.RED));
+            return true;
+        }
+        plugin.getSpellManager().tryCast(player);
+        return true;
+    }
+
+    // --------------------------------------------------------------- turning
+
+    private boolean handleTurn(CommandSender sender, String[] args) {
+        if (!(sender instanceof Player sire)) {
+            sender.sendMessage(Component.text("Only players can turn others.", NamedTextColor.RED));
+            return true;
+        }
+        if (!manager().isVampire(sire)) {
+            sire.sendMessage(Component.text("Only vampires can turn others.", NamedTextColor.RED));
+            return true;
+        }
+        if (manager().sireOnCooldown(sire.getUniqueId())) {
+            sire.sendMessage(Component.text("Your blood is spent — you can offer a turning again in "
+                    + manager().sireCooldownRemainingSeconds(sire.getUniqueId()) + "s.", NamedTextColor.GRAY));
+            return true;
+        }
+        if (args.length >= 2) {
+            Player target = Bukkit.getPlayerExact(args[1]);
+            if (target == null) {
+                sire.sendMessage(Component.text("Player not found: " + args[1], NamedTextColor.RED));
+                return true;
+            }
+            return offerTurningToPlayer(sire, target);
+        }
+        return offerTurningToCitizen(sire);
+    }
+
+    private boolean sireCanPayNow(Player sire) {
+        int cost = plugin.getConfig().getInt("subrace.turning.sire-hunger-cost", 4);
+        return SubraceLogic.sireCanPay(sire.getFoodLevel(), cost);
+    }
+
+    private boolean offerTurningToPlayer(Player sire, Player target) {
+        var cfg = plugin.getConfig();
+        if (target.getUniqueId().equals(sire.getUniqueId())) {
+            sire.sendMessage(Component.text("You cannot turn yourself.", NamedTextColor.RED));
+            return true;
+        }
+        if (manager().isVampire(target)) {
+            sire.sendMessage(Component.text(target.getName() + " already carries the Vampire subrace.",
+                    NamedTextColor.GRAY));
+            return true;
+        }
+        if (!manager().hasRace(target)) {
+            sire.sendMessage(Component.text(target.getName() + " has no base race yet — the turning needs "
+                    + "a race underneath it.", NamedTextColor.GRAY));
+            return true;
+        }
+        if (manager().pendingTurningOf(target.getUniqueId()) != null) {
+            sire.sendMessage(Component.text(target.getName() + " is already turning.", NamedTextColor.GRAY));
+            return true;
+        }
+        double range = cfg.getDouble("subrace.turning.range", 6.0);
+        if (!sire.getWorld().equals(target.getWorld())
+                || sire.getLocation().distance(target.getLocation()) > range) {
+            sire.sendMessage(Component.text("You must be close to " + target.getName() + " to offer the turning.",
+                    NamedTextColor.GRAY));
+            return true;
+        }
+        if (!sireCanPayNow(sire)) {
+            sire.sendMessage(Component.text("You are too hungry to sire — feed first. The turning costs "
+                    + cfg.getInt("subrace.turning.sire-hunger-cost", 4) + " hunger, paid on acceptance.",
+                    NamedTextColor.GRAY));
+            return true;
+        }
+        long expiry = System.currentTimeMillis()
+                + cfg.getLong("subrace.turning.offer-expire-seconds", 60L) * 1000L;
+        manager().createOffer(target.getUniqueId(), sire.getUniqueId(), expiry);
+        plugin.getMenuManager().openTurningPrompt(target, sire.getUniqueId());
+        target.sendMessage(Component.text(sire.getName() + " offers you the turning. The prompt states what "
+                + "it costs you — /race accept or /race decline.", NamedTextColor.DARK_RED));
+        sire.sendMessage(Component.text("You offer " + target.getName() + " the turning. It is theirs to "
+                + "refuse — refusal is never punished.", NamedTextColor.DARK_RED));
+        return true;
+    }
+
+    /** No-arg /race turn: the citizen the sire is facing (SPEC Door 2). */
+    private boolean offerTurningToCitizen(Player sire) {
+        var cfg = plugin.getConfig();
+        NpcsHook npcs = plugin.getNpcsHook();
+        if (!npcs.available()) {
+            sire.sendMessage(Component.text("No citizen in reach (citizen turning needs ArgutusNpcs). "
+                    + "Name a player: /race turn <player>", NamedTextColor.GRAY));
+            return true;
+        }
+        double range = cfg.getDouble("subrace.turning.range", 6.0);
+        RayTraceResult hit = sire.getWorld().rayTraceEntities(
+                sire.getEyeLocation(), sire.getEyeLocation().getDirection(), range,
+                e -> npcs.citizenIdOf(e) != null);
+        Entity entity = hit == null ? null : hit.getHitEntity();
+        UUID citizenId = entity == null ? null : npcs.citizenIdOf(entity);
+        if (citizenId == null) {
+            sire.sendMessage(Component.text("No citizen in reach. Face a citizen and /race turn, "
+                    + "or name a player: /race turn <player>", NamedTextColor.GRAY));
+            return true;
+        }
+        NpcsHook.CitizenInfo citizen = npcs.citizen(citizenId);
+        if (citizen == null || !citizen.alive() || !citizen.isCitizen()) {
+            sire.sendMessage(Component.text("That is not a living citizen.", NamedTextColor.GRAY));
+            return true;
+        }
+        if (citizen.alreadyVampire()) {
+            sire.sendMessage(Component.text(citizen.name() + " already carries the Vampire subrace.",
+                    NamedTextColor.GRAY));
+            return true;
+        }
+        if (!sireCanPayNow(sire)) {
+            sire.sendMessage(Component.text("You are too hungry to sire — feed first.", NamedTextColor.GRAY));
+            return true;
+        }
+        String faithId = plugin.getFaithHook().faithOfNpc(citizenId);
+        if (faithId.isBlank()) faithId = citizen.faith();
+        boolean darkFaith = plugin.getFaithHook().isDarkFaith(faithId);
+        SubraceLogic.Disposition disposition = SubraceLogic.citizenDisposition(
+                darkFaith, citizen.trait(), ThreadLocalRandom.current().nextDouble(),
+                cfg.getDouble("subrace.turning.citizen-refuse-cutoff", 0.45),
+                cfg.getDouble("subrace.turning.citizen-flee-cutoff", 0.75));
+        int cost = cfg.getInt("subrace.turning.sire-hunger-cost", 4);
+        switch (disposition) {
+            case ACCEPT -> {
+                sire.setFoodLevel(SubraceLogic.foodAfterTurningCost(sire.getFoodLevel(), cost));
+                npcs.setCitizenSubrace(citizenId, Subrace.VAMPIRE.name());
+                manager().stampSireCooldown(sire.getUniqueId());
+                sire.sendMessage(Component.text(citizen.name() + " accepts the gift. The turning is done — "
+                        + "they carry the Vampire subrace now.", NamedTextColor.DARK_RED));
+                plugin.getAnnalsHook().record("TURNING",
+                        sire.getName() + " turned the citizen " + citizen.name() + " (" + citizen.race()
+                                + "), who now carries the Vampire subrace.");
+            }
+            case REFUSE -> sire.sendMessage(Component.text(citizen.name()
+                    + " refuses — flatly, and remembers the asking.", NamedTextColor.GRAY));
+            case FLEE -> sire.sendMessage(Component.text(citizen.name()
+                    + " backs away in fear. No turning happens.", NamedTextColor.GRAY));
+            case REPORT -> {
+                sire.sendMessage(Component.text(citizen.name()
+                        + " recoils — and will report this. Attempted turning is an assault-class offense.",
+                        NamedTextColor.RED));
+                plugin.getAnnalsHook().record("TURNING_REPORT",
+                        sire.getName() + " attempted to turn the citizen " + citizen.name()
+                                + ", who refused and reported it (assault-class).");
+            }
+        }
+        return true;
+    }
+
+    /** GUI and text share this exact path (Interface Law parity). */
+    public boolean acceptTurning(Player target) {
+        RaceManager.TurningOffer offer = manager().offerOf(target.getUniqueId());
+        if (offer == null) {
+            target.sendMessage(Component.text("No turning offer stands for you.", NamedTextColor.GRAY));
+            return true;
+        }
+        Player sire = Bukkit.getPlayer(offer.sire());
+        if (sire == null || !manager().isVampire(sire)) {
+            manager().clearOffer(target.getUniqueId());
+            target.sendMessage(Component.text("The offer has lapsed.", NamedTextColor.GRAY));
+            return true;
+        }
+        if (!sireCanPayNow(sire)) {
+            manager().clearOffer(target.getUniqueId());
+            target.sendMessage(Component.text("Your sire is too hungry to complete the turning — the offer lapses.",
+                    NamedTextColor.GRAY));
+            sire.sendMessage(Component.text("Too hungry to sire — " + target.getName()
+                    + "'s acceptance lapses. Feed first.", NamedTextColor.GRAY));
+            return true;
+        }
+        int cost = plugin.getConfig().getInt("subrace.turning.sire-hunger-cost", 4);
+        sire.setFoodLevel(SubraceLogic.foodAfterTurningCost(sire.getFoodLevel(), cost));
+        manager().stampSireCooldown(sire.getUniqueId());
+        long completesAt = SubraceLogic.turningCompletesAt(System.currentTimeMillis(),
+                plugin.getConfig().getLong("subrace.turning.period-minutes", 20L) * 60_000L);
+        manager().beginTurning(target.getUniqueId(), sire.getUniqueId(), completesAt);
+        manager().clearOffer(target.getUniqueId());
+        target.sendMessage(Component.text("The turning begins. It takes hold when the period runs out — "
+                + "then the night is yours and the sun is not.", NamedTextColor.DARK_RED));
+        sire.sendMessage(Component.text(target.getName() + " accepts. The turning is underway; "
+                + "your progeny rises when it completes.", NamedTextColor.DARK_RED));
+        return true;
+    }
+
+    /** GUI and text share this exact path (Interface Law parity). */
+    public boolean declineTurning(Player target) {
+        RaceManager.TurningOffer offer = manager().offerOf(target.getUniqueId());
+        if (offer == null) {
+            target.sendMessage(Component.text("No turning offer stands for you.", NamedTextColor.GRAY));
+            return true;
+        }
+        manager().clearOffer(target.getUniqueId());
+        target.sendMessage(Component.text("You refuse the turning. Nothing changes, and nothing is held "
+                + "against you.", NamedTextColor.GRAY));
+        Player sire = Bukkit.getPlayer(offer.sire());
+        if (sire != null) {
+            sire.sendMessage(Component.text(target.getName() + " refuses the turning.", NamedTextColor.GRAY));
+        }
+        return true;
+    }
+
+    private boolean handleAccept(CommandSender sender) {
+        if (!(sender instanceof Player player)) {
+            sender.sendMessage(Component.text("Only players can accept a turning.", NamedTextColor.RED));
+            return true;
+        }
+        return acceptTurning(player);
+    }
+
+    private boolean handleDecline(CommandSender sender) {
+        if (!(sender instanceof Player player)) {
+            sender.sendMessage(Component.text("Only players can decline a turning.", NamedTextColor.RED));
+            return true;
+        }
+        return declineTurning(player);
+    }
+
+    // ------------------------------------------------------------------ cure
+
+    private boolean handleCure(CommandSender sender, String[] args) {
+        if (args.length >= 2 && sender.hasPermission("argutusraces.admin")) {
+            Player target = Bukkit.getPlayerExact(args[1]);
+            if (target == null) {
+                sender.sendMessage(Component.text("Player not found: " + args[1], NamedTextColor.RED));
+                return true;
+            }
+            if (manager().cureVampire(target.getUniqueId())) {
+                sender.sendMessage(Component.text("Admin cure: " + target.getName()
+                        + "'s Vampire subrace is lifted. Their base signature active returns.", NamedTextColor.GREEN));
+                target.sendMessage(Component.text("An admin has lifted your vampirism. Your base race's "
+                        + "signature active returns to the slot.", NamedTextColor.GOLD));
+            } else {
+                sender.sendMessage(Component.text(target.getName() + " does not carry the Vampire subrace.",
+                        NamedTextColor.GRAY));
+            }
+            return true;
+        }
+        if (!(sender instanceof Player player)) {
+            sender.sendMessage(Component.text("Usage: /race cure <player> (admin)", NamedTextColor.YELLOW));
+            return true;
+        }
+        if (!manager().isVampire(player)) {
+            player.sendMessage(Component.text("You do not carry the Vampire subrace — there is nothing to cure.",
+                    NamedTextColor.GRAY));
+            return true;
+        }
+        // The cure is a FAITH RITE and lives in ArgutusFaith (modularity law:
+        // Races without Faith installed has NO cure — stated in config too).
+        player.sendMessage(Component.text("=== The Cure ===", NamedTextColor.GOLD));
+        player.sendMessage(Component.text("Vampirism lifts only by a faith rite at a church — there is no "
+                + "crafted cure and no other door.", NamedTextColor.GRAY));
+        player.sendMessage(Component.text("Stand at a temple of a faith willing to cure (Undeath/Death faiths "
+                + "refuse; Sun faiths cure as mission), with a priest of that faith, and use /faith cure.",
+                NamedTextColor.GRAY));
+        player.sendMessage(Component.text("The rite scales with your vampire age: shrine for the fresh, temple "
+                + "for the established, cathedral for the ancient — and a cathedral rite can fail, leaving "
+                + "the sun softened but the curse intact.", NamedTextColor.GRAY));
+        return true;
+    }
+
+    // ------------------------------------------------------------------- set
+
+    private boolean handleSet(CommandSender sender, String[] args) {
+        if (!sender.hasPermission("argutusraces.admin")) {
+            sender.sendMessage(Component.text("You need the argutusraces.admin permission.", NamedTextColor.RED));
+            return true;
+        }
+        if (args.length < 3) {
+            sender.sendMessage(Component.text("Usage: /race set <player> <race> [vampire]", NamedTextColor.YELLOW));
+            return true;
+        }
+        Player target = Bukkit.getPlayerExact(args[1]);
+        if (target == null) {
+            sender.sendMessage(Component.text("Player not found: " + args[1], NamedTextColor.RED));
+            return true;
+        }
+        if (args[2].equalsIgnoreCase("vampire")) {
+            sender.sendMessage(Component.text("Vampire is a subrace now. Set the base race, then add it: "
+                    + "/race set " + args[1] + " <race> vampire", NamedTextColor.YELLOW));
+            return true;
+        }
+        Race race = Race.fromName(args[2]);
+        if (race == null || race == Race.VAMPIRE) {
+            sender.sendMessage(Component.text("Unknown race: " + args[2], NamedTextColor.RED));
+            return true;
+        }
+        manager().setRace(target, race, null, true);
+        if (args.length >= 4 && args[3].equalsIgnoreCase("vampire")) {
+            manager().grantSubrace(target.getUniqueId(), Subrace.VAMPIRE,
+                    SubraceLogic.GrantSource.ADMIN, null);
+        }
+        sender.sendMessage(Component.text(target.getName() + " is now a "
+                + manager().displayNameOf(target.getUniqueId()) + ".", NamedTextColor.GREEN));
+        return true;
+    }
+
+    // ---------------------------------------------------------------- reload
+
+    private boolean handleReload(CommandSender sender) {
+        if (!sender.hasPermission("argutusraces.admin")) {
+            sender.sendMessage(Component.text("You need the argutusraces.admin permission.", NamedTextColor.RED));
+            return true;
+        }
+        plugin.reloadConfig();
+        manager().load();
+        manager().refreshAllOnline();
+        sender.sendMessage(Component.text("ArgutusRaces reloaded.", NamedTextColor.GREEN));
+        return true;
+    }
+
+    // ---------------------------------------------------------- tab complete
 
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
         List<String> out = new ArrayList<>();
         if (args.length == 1) {
-            for (String sub : List.of("menu", "select", "help", "perks", "info", "set", "reload")) {
-                if (sub.startsWith(args[0].toLowerCase(Locale.ROOT))) out.add(sub);
+            List<String> subs = new ArrayList<>(List.of(
+                    "menu", "select", "confirm", "help", "perks", "info", "spell",
+                    "turn", "accept", "decline", "cure"));
+            if (sender.hasPermission("argutusraces.admin")) {
+                subs.add("set");
+                subs.add("reload");
             }
-        } else if (args.length == 2 && (args[0].equalsIgnoreCase("help") || args[0].equalsIgnoreCase("perks")
-                || args[0].equalsIgnoreCase("select"))) {
-            for (Race race : Race.values()) {
-                if (race.name().toLowerCase(Locale.ROOT).startsWith(args[1].toLowerCase(Locale.ROOT))) {
-                    out.add(race.name().toLowerCase(Locale.ROOT));
+            for (String s : subs) {
+                if (s.startsWith(args[0].toLowerCase(Locale.ROOT))) out.add(s);
+            }
+            return out;
+        }
+        String sub = args[0].toLowerCase(Locale.ROOT);
+        if (args.length == 2) {
+            switch (sub) {
+                case "select" -> {
+                    for (Race r : Race.selectableBases()) addIfMatches(out, r.name().toLowerCase(Locale.ROOT), args[1]);
+                    addIfMatches(out, "vampire", args[1]);
+                }
+                case "info", "turn", "cure", "set" -> {
+                    for (Player p : Bukkit.getOnlinePlayers()) addIfMatches(out, p.getName(), args[1]);
+                }
+                default -> {
                 }
             }
-        } else if (args.length == 2 && (args[0].equalsIgnoreCase("set") || args[0].equalsIgnoreCase("info"))) {
-            for (Player p : Bukkit.getOnlinePlayers()) {
-                if (p.getName().toLowerCase(Locale.ROOT).startsWith(args[1].toLowerCase(Locale.ROOT))) {
-                    out.add(p.getName());
-                }
-            }
-        } else if (args.length == 3 && args[0].equalsIgnoreCase("set")) {
-            for (Race race : Race.values()) {
-                if (race.name().toLowerCase(Locale.ROOT).startsWith(args[2].toLowerCase(Locale.ROOT))) {
-                    out.add(race.name().toLowerCase(Locale.ROOT));
-                }
-            }
+            return out;
+        }
+        if (args.length == 3 && sub.equals("select")) {
+            addIfMatches(out, "vampire", args[2]);
+            return out;
+        }
+        if (args.length == 3 && sub.equals("set")) {
+            for (Race r : Race.selectableBases()) addIfMatches(out, r.name().toLowerCase(Locale.ROOT), args[2]);
+            return out;
+        }
+        if (args.length == 4 && sub.equals("set")) {
+            addIfMatches(out, "vampire", args[3]);
+            return out;
         }
         return out;
+    }
+
+    private void addIfMatches(List<String> out, String candidate, String prefix) {
+        if (candidate.toLowerCase(Locale.ROOT).startsWith(prefix.toLowerCase(Locale.ROOT))) {
+            out.add(candidate);
+        }
     }
 }

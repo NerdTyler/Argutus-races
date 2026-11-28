@@ -213,4 +213,17 @@ public enum Race {
             return null;
         }
     }
+
+    /**
+     * The base races a player may pick. VAMPIRE is deliberately absent:
+     * since the subrace release, vampirism is a SUBRACE (see Subrace),
+     * never a standalone base-race pick.
+     */
+    public static java.util.List<Race> selectableBases() {
+        java.util.List<Race> out = new java.util.ArrayList<>();
+        for (Race r : values()) {
+            if (r != VAMPIRE) out.add(r);
+        }
+        return out;
+    }
 }

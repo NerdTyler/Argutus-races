@@ -143,3 +143,39 @@ spells:
     radius: 6.0
     heal: 4.0
     bonemeal-limit: 48
+
+# ---------------------------------------------------------------
+# SUBRACES — the Vampire overlay (1.3.0).
+# Vampirism is a SUBRACE carried over any base race, not a race of
+# its own. Acquisition has exactly two doors: selection, and
+# consent-based turning (players) / disposition (citizens). There
+# is NO passive spread. The cure is a FAITH RITE in ArgutusFaith:
+# if ArgutusFaith is not installed on this server, NO cure exists.
+# ---------------------------------------------------------------
+subrace:
+  turning:
+    # How close a sire must be to offer the turning.
+    range: 6.0
+    # Seconds a player turning offer stands before it lapses.
+    offer-expire-seconds: 60
+    # Per-sire cooldown after a turning is accepted or a citizen turned.
+    cooldown-seconds: 300
+    # Hunger the sire pays from the feeding economy, on acceptance.
+    sire-hunger-cost: 4
+    # The turning period: default one night cycle (20 real minutes).
+    period-minutes: 20
+    # Citizen disposition rolls (NPCs): below refuse-cutoff the citizen
+    # accepts only if dark-faith or morbid; the bands are refuse/flee/report.
+    citizen-refuse-cutoff: 0.45
+    citizen-flee-cutoff: 0.75
+  cure:
+    # A failed cathedral rite softens the sunlight axis for this long
+    # (partial effect only; the curse itself never lifts on a failure).
+    sun-soften-minutes: 60
+    sun-soften-factor: 0.5
+
+# BLOOD DEMON (Demon + Vampire bespoke variant): drinking blood
+# raises the blood-ward — water tolerance with a visible expiry.
+blood-demon:
+  ward-minutes: 5
+  ward-warn-seconds: 30

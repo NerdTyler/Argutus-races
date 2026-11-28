@@ -31,6 +31,8 @@ public class EffectsEngine implements Runnable {
     private final Map<UUID, Integer> photoSeconds = new HashMap<>(); // treant
     private final Map<UUID, Integer> flightSeconds = new HashMap<>();// aarakocra
     private final Map<UUID, Long> lastGateMessage = new HashMap<>(); // aarakocra msg throttle
+    private final java.util.Set<UUID> wardWarned = new java.util.HashSet<>();  // blood demon
+    private final java.util.Set<UUID> wardWasActive = new java.util.HashSet<>(); // blood demon
 
     public EffectsEngine(ArgutusRaces plugin) {
         this.plugin = plugin;
@@ -40,6 +42,27 @@ public class EffectsEngine implements Runnable {
     public void run() {
         var cfg = plugin.getConfig();
         RaceManager manager = plugin.getRaceManager();
+
+        // Consented turnings whose period has run out take hold now.
+        for (UUID turned : manager.completeDueTurnings()) {
+            Player target = Bukkit.getPlayer(turned);
+            UUID sire = manager.sireOf(turned);
+            if (target != null) {
+                target.sendMessage(Component.text(
+                        "The turning takes hold. You are a vampire now — the night is yours, "
+                                + "the sun is not. Only a faith rite at a church can lift it.",
+                        NamedTextColor.DARK_RED));
+            }
+            if (sire != null) {
+                Player sirePlayer = Bukkit.getPlayer(sire);
+                if (sirePlayer != null) {
+                    sirePlayer.sendMessage(Component.text(
+                            "Your progeny rises: the turning is complete.", NamedTextColor.DARK_RED));
+                }
+                plugin.getAnnalsHook().record("TURNING",
+                        nameOf(sire) + " turned " + nameOf(turned) + ", who now carries the Vampire subrace.");
+            }
+        }
 
         for (Player player : Bukkit.getOnlinePlayers()) {
             Race race = manager.getRace(player);
@@ -71,9 +94,11 @@ public class EffectsEngine implements Runnable {
                 }
                 case VAMPIRE -> {
                     // Night Vision is permanent for vampires (day, night, caves).
-                    // Strength and Speed stay night-gated.
+                    // Strength and Speed stay night-gated — except in the
+                    // Nether, where the package reads always-on (NETHER RULE).
                     desired.put(PotionEffectType.NIGHT_VISION, 0);
-                    if (WorldState.isNight(player, plugin)) {
+                    if (WorldState.isNight(player, plugin)
+                            || player.getWorld().getEnvironment() == org.bukkit.World.Environment.NETHER) {
                         desired.put(PotionEffectType.STRENGTH, 0);
                         desired.put(PotionEffectType.SPEED, 0);
                     }
@@ -119,11 +144,29 @@ public class EffectsEngine implements Runnable {
                     if (WorldState.isRainingOn(player)) {
                         desired.put(PotionEffectType.REGENERATION, 0);
                     }
-                    handlePhotosynthesis(player);
-                    handleVerdantPresence(player);
+                    if (manager.isCursedTreant(player.getUniqueId())) {
+                        // The curse REPLACED the treant's feeding loop and its
+                        // presence: moonlight for sunlight, grave bloom for verdant.
+                        handleMoonlight(player);
+                        handleGraveBloom(player);
+                    } else {
+                        handlePhotosynthesis(player);
+                        handleVerdantPresence(player);
+                    }
                 }
                 default -> {
                 }
+            }
+
+            // ------------------------------------------ vampire subrace overlay
+            // The package layers ON TOP of the host race (SPEC conflict table:
+            // subrace wins sunlight, sleep, night senses, feeding). A legacy
+            // base-VAMPIRE record already ran the package in its switch case.
+            if (manager.isVampire(player) && race != Race.VAMPIRE) {
+                applyVampireOverlay(player, desired);
+            }
+            if (manager.isBloodDemon(player.getUniqueId())) {
+                handleWardMessaging(player);
             }
 
             manager.reconcileEffects(player, desired);
@@ -133,7 +176,32 @@ public class EffectsEngine implements Runnable {
         plugin.getSpellManager().tickThralls();
     }
 
+    private String nameOf(UUID uuid) {
+        String name = Bukkit.getOfflinePlayer(uuid).getName();
+        return name != null ? name : uuid.toString();
+    }
+
     // -------------------------------------------------------------- vampire
+
+    /**
+     * The vampire package over a host race (SPEC conflict table). Night
+     * senses and the night package are the subrace's; THE NETHER RULE
+     * (Tyler 2026-11-27): in the Nether the night package reads ALWAYS-ON
+     * for any vampire — it is the vampire's native dark.
+     */
+    private void applyVampireOverlay(Player player, Map<PotionEffectType, Integer> desired) {
+        desired.put(PotionEffectType.NIGHT_VISION, 0);
+        boolean nether = player.getWorld().getEnvironment() == org.bukkit.World.Environment.NETHER;
+        if (nether || WorldState.isNight(player, plugin)) {
+            desired.put(PotionEffectType.STRENGTH, 0);
+            desired.put(PotionEffectType.SPEED, 0);
+        }
+        if (plugin.getRaceManager().isBloodDemon(player.getUniqueId())) {
+            handleBloodDemonSun(player);
+        } else {
+            handleVampireSun(player);
+        }
+    }
 
     private void handleVampireSun(Player player) {
         // Damage over time in direct sun. NO ignition, ever: fire ticks are
@@ -143,8 +211,55 @@ public class EffectsEngine implements Runnable {
         if (player.isInWater()) return;
         if (WorldState.isRainingOn(player)) return;
         if (player.getInventory().getHelmet() != null) return;
-        double dmg = plugin.getConfig().getDouble("vampire.sun-damage-per-tick", 1.0);
+        double dmg = plugin.getConfig().getDouble("vampire.sun-damage-per-tick", 1.0)
+                * plugin.getRaceManager().sunDamageFactor(player.getUniqueId());
         if (dmg > 0) player.damage(dmg);
+    }
+
+    /**
+     * BLOOD DEMON sun axis (its sheet): the sun burns exactly as for any
+     * vampire — sun damage is NOT fire damage, so the Demon's immunity does
+     * not apply. Refuges: shade and helmet as standard; LAVA is its free
+     * refuge (the element swaps); WATER shelters it only while the
+     * blood-ward lasts — its daylight shelter in water is blood-priced.
+     */
+    private void handleBloodDemonSun(Player player) {
+        player.setFireTicks(0);
+        if (!WorldState.inDirectSunlight(player)) return;
+        if (player.isInLava()) return;
+        if (player.isInWater() && plugin.getRaceManager().isWarded(player.getUniqueId())) return;
+        if (WorldState.isRainingOn(player)) return;
+        if (player.getInventory().getHelmet() != null) return;
+        double dmg = plugin.getConfig().getDouble("vampire.sun-damage-per-tick", 1.0)
+                * plugin.getRaceManager().sunDamageFactor(player.getUniqueId());
+        if (dmg > 0) player.damage(dmg);
+    }
+
+    /**
+     * BLOOD-WARD visibility (Blood Demon sheet): the ward's state is never a
+     * surprise — a warning pulse as it runs out, a clear word when it ends.
+     */
+    private void handleWardMessaging(Player player) {
+        RaceManager manager = plugin.getRaceManager();
+        UUID uuid = player.getUniqueId();
+        long now = System.currentTimeMillis();
+        long expiry = manager.wardExpiryOf(uuid);
+        long warnMillis = plugin.getConfig().getLong("blood-demon.ward-warn-seconds", 30L) * 1000L;
+        if (SubraceLogic.wardActive(now, expiry)) {
+            wardWasActive.add(uuid);
+            if (SubraceLogic.wardWarnDue(now, expiry, warnMillis) && wardWarned.add(uuid)) {
+                player.sendActionBar(Component.text(
+                        "The blood-ward fades — water will be acid again in under "
+                                + plugin.getConfig().getLong("blood-demon.ward-warn-seconds", 30L) + "s.",
+                        NamedTextColor.RED));
+            }
+        } else {
+            wardWarned.remove(uuid);
+            if (wardWasActive.remove(uuid)) {
+                player.sendActionBar(Component.text(
+                        "The blood-ward is gone. Water is acid again.", NamedTextColor.RED));
+            }
+        }
     }
 
     // ------------------------------------------------------------- tiefling
@@ -199,11 +314,20 @@ public class EffectsEngine implements Runnable {
         photoSeconds.remove(uuid);
         flightSeconds.remove(uuid);
         lastGateMessage.remove(uuid);
+        wardWarned.remove(uuid);
+        wardWasActive.remove(uuid);
     }
 
     // ---------------------------------------------------------------- demon
 
     private void handleDemonWater(Player player) {
+        // BLOOD-WARD: a Blood Demon who has drunk blood is water-tolerant
+        // while the ward lasts; unwarded, water is acid exactly as the
+        // Demon parent trait says (rain included).
+        if (plugin.getRaceManager().isBloodDemon(player.getUniqueId())
+                && plugin.getRaceManager().isWarded(player.getUniqueId())) {
+            return;
+        }
         boolean wet = player.isInWater() || WorldState.isRainingOn(player);
         if (!wet) return;
         double dmg = plugin.getConfig().getDouble("demon.water-damage-per-tick", 1.0);
@@ -286,6 +410,72 @@ public class EffectsEngine implements Runnable {
             }
         }
         photoSeconds.put(uuid, accumulated);
+    }
+
+    /**
+     * CURSED TREANT feeding (its sheet): inverted photosynthesis — under
+     * open night sky its hunger refills at the treant's own number
+     * (+1 per 8s, mirrored exactly; same engine, flipped clock).
+     */
+    private void handleMoonlight(Player player) {
+        UUID uuid = player.getUniqueId();
+        boolean underMoon = player.getWorld().getEnvironment() == org.bukkit.World.Environment.NORMAL
+                && WorldState.isNight(player, plugin)
+                && player.getLocation().getBlock().getLightFromSky() >= 15;
+        if (!underMoon) {
+            photoSeconds.put(uuid, 0);
+            return;
+        }
+        int per = Math.max(1, plugin.getConfig().getInt("treant.photosynthesis-seconds-per-food", 8));
+        int accumulated = photoSeconds.getOrDefault(uuid, 0) + 2;
+        if (accumulated >= per) {
+            accumulated = 0;
+            if (player.getFoodLevel() < 20) {
+                player.setFoodLevel(player.getFoodLevel() + 1);
+                player.setSaturation(Math.min(player.getFoodLevel(), player.getSaturation() + 0.5f));
+            }
+        }
+        photoSeconds.put(uuid, accumulated);
+    }
+
+    /**
+     * CURSED TREANT presence (its sheet): Verdant Presence INVERTED into
+     * Grave Bloom — fungi, mushrooms and nether wart thrive in its radius;
+     * LIVING crops get no bonus. The garden does not thrive around it;
+     * it haunts.
+     */
+    private void handleGraveBloom(Player player) {
+        var cfg = plugin.getConfig();
+        int radius = cfg.getInt("treant.verdant-radius", 8);
+        int perTick = cfg.getInt("treant.verdant-blocks-per-tick", 3);
+        Location center = player.getLocation();
+
+        for (int i = 0; i < perTick; i++) {
+            int dx = random.nextInt(radius * 2 + 1) - radius;
+            int dz = random.nextInt(radius * 2 + 1) - radius;
+            int dy = random.nextInt(5) - 2;
+            Block block = center.clone().add(dx, dy, dz).getBlock();
+            if (block.getType() == Material.NETHER_WART
+                    && block.getBlockData() instanceof Ageable ageable) {
+                if (ageable.getAge() < ageable.getMaximumAge()) {
+                    ageable.setAge(ageable.getAge() + 1);
+                    block.setBlockData(ageable, false);
+                    if (random.nextDouble() < 0.25) {
+                        block.getWorld().spawnParticle(Particle.SOUL,
+                                block.getLocation().add(0.5, 0.6, 0.5), 1, 0.2, 0.2, 0.2, 0);
+                    }
+                }
+            } else if (block.getType() == Material.BROWN_MUSHROOM
+                    || block.getType() == Material.RED_MUSHROOM
+                    || block.getType() == Material.CRIMSON_FUNGUS
+                    || block.getType() == Material.WARPED_FUNGUS) {
+                if (random.nextDouble() < 0.25) {
+                    block.getWorld().spawnParticle(Particle.SOUL,
+                            block.getLocation().add(0.5, 0.6, 0.5), 1, 0.2, 0.2, 0.2, 0);
+                }
+            }
+            // Any other Ageable is a LIVING crop: no bonus. Deliberately skipped.
+        }
     }
 
     private void handleVerdantPresence(Player player) {

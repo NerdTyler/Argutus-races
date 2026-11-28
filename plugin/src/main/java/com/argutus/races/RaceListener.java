@@ -87,12 +87,25 @@ public class RaceListener implements Listener {
             manager().applyAttributes(player);
             manager().updateTabPrefix(player);
         }, 1L);
+        // A turning whose period ran out while the player was offline lands now.
+        Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            if (player.isOnline()) manager().completeDueTurnings();
+        }, 5L);
         if (!manager().hasRace(player)) {
             Bukkit.getScheduler().runTaskLater(plugin, () -> {
                 if (player.isOnline() && !manager().hasRace(player)) {
-                    player.sendMessage(Component.text(
-                            "Welcome to Argutus Gaming! Choose your race to begin. (/race menu)",
-                            NamedTextColor.GOLD));
+                    if (manager().hasPendingBaseChoice(player.getUniqueId())) {
+                        // Subrace migration: the Vampire subrace is already
+                        // theirs — only the base race is owed (one-time choice).
+                        player.sendMessage(Component.text(
+                                "Vampirism is now a SUBRACE, carried over any race. You already carry it — "
+                                        + "choose the base race underneath it. This choice is one-time and permanent.",
+                                NamedTextColor.DARK_RED));
+                    } else {
+                        player.sendMessage(Component.text(
+                                "Welcome to Argutus Gaming! Choose your race to begin. (/race menu)",
+                                NamedTextColor.GOLD));
+                    }
                     plugin.getMenuManager().openPickMenu(player);
                 }
             }, 25L);
@@ -116,10 +129,12 @@ public class RaceListener implements Listener {
 
     @EventHandler
     public void onChat(AsyncChatEvent event) {
-        Race race = manager().getRace(event.getPlayer());
-        if (race == null) return;
+        Player player = event.getPlayer();
+        if (!manager().hasRace(player) && manager().getSubrace(player.getUniqueId()) == null) return;
+        String display = manager().displayNameOf(player.getUniqueId());
+        NamedTextColor color = manager().colorOf(player.getUniqueId());
         event.renderer((source, sourceDisplayName, message, viewer) ->
-                Component.text("[" + race.getDisplayName() + "] ", race.getColor())
+                Component.text("[" + display + "] ", color)
                         .append(Component.text("<", NamedTextColor.GRAY))
                         .append(sourceDisplayName)
                         .append(Component.text("> ", NamedTextColor.GRAY))
@@ -163,7 +178,16 @@ public class RaceListener implements Listener {
                 player.setFoodLevel(Math.max(0, oldLevel - whole));
                 manager().setDrainDebt(player.getUniqueId(), debt - whole);
             }
-        } else if (newLevel > oldLevel && race == Race.VAMPIRE) {
+        } else if (newLevel > oldLevel && manager().isVampire(player)) {
+            if (manager().isCursedTreant(player.getUniqueId())) {
+                // CURSED TREANT sheet: food is NOTHING — it isn't an animal
+                // anymore. Only eating is zeroed; blood (the bite sets the
+                // bar directly, no item) and moonlight still feed it.
+                if (event.getItem() != null) {
+                    event.setFoodLevel(oldLevel);
+                }
+                return;
+            }
             int gain = newLevel - oldLevel;
             double eff = plugin.getConfig().getDouble("vampire.food-effectiveness", 0.5);
             event.setFoodLevel(oldLevel + (int) Math.round(gain * eff));
@@ -172,12 +196,26 @@ public class RaceListener implements Listener {
 
     private double drainMultiplier(Player player, Race race) {
         var cfg = plugin.getConfig();
+        // CURSED TREANT: the treant's light-dependent penalty moved to the
+        // DAY (its sheet) — under the moon it never drains (and the engine
+        // refills it); at night away from the sky the vampire night rule
+        // holds; in daylight it starves at the treant's dark rate.
+        if (manager().isCursedTreant(player.getUniqueId())) {
+            if (player.getWorld().getEnvironment() == org.bukkit.World.Environment.NETHER) return 0.0;
+            if (WorldState.isNight(player, plugin)) return 0.0;
+            return cfg.getDouble("hunger.treant-dark-drain-multiplier", 2.0);
+        }
+        // Any vampire (subrace or legacy base): no drain at night, and none
+        // in the Nether (the night package reads always-on there).
+        if (manager().isVampire(player)) {
+            if (player.getWorld().getEnvironment() == org.bukkit.World.Environment.NETHER) return 0.0;
+            return WorldState.isNight(player, plugin) ? 0.0 : 1.0;
+        }
         return switch (race) {
             case HUMAN -> cfg.getDouble("hunger.human-drain-multiplier", 0.8);
             case ORC -> cfg.getDouble("hunger.orc-drain-multiplier", 1.3);
             case DWARF -> WorldState.inSurfaceDaylight(player)
                     ? cfg.getDouble("hunger.dwarf-surface-drain-multiplier", 1.25) : 1.0;
-            case VAMPIRE -> WorldState.isNight(player, plugin) ? 0.0 : 1.0;
             case TREANT -> WorldState.inDirectSunlight(player)
                     ? 0.0 : cfg.getDouble("hunger.treant-dark-drain-multiplier", 2.0);
             default -> 1.0;
@@ -188,7 +226,9 @@ public class RaceListener implements Listener {
 
     @EventHandler(ignoreCancelled = true)
     public void onBed(PlayerBedEnterEvent event) {
-        if (manager().getRace(event.getPlayer()) == Race.VAMPIRE) {
+        // The sleep axis belongs to the subrace (conflict table): ANY vampire
+        // cannot sleep, whatever their base race.
+        if (manager().isVampire(event.getPlayer())) {
             event.setCancelled(true);
             event.getPlayer().sendActionBar(Component.text("Vampires do not sleep.", NamedTextColor.DARK_RED));
         }
@@ -213,7 +253,7 @@ public class RaceListener implements Listener {
 
         if (!(entity instanceof Mob mob)) return;
         Race race = manager().getRace(player);
-        if (race == Race.VAMPIRE) {
+        if (manager().isVampire(player)) {
             // Undead trait: hostile mobs leave vampires alone unless provoked.
             if (!manager().wasProvokedBy(mob.getUniqueId(), player.getUniqueId())) {
                 event.setCancelled(true);
@@ -288,7 +328,7 @@ public class RaceListener implements Listener {
         boolean projectile = cause == EntityDamageEvent.DamageCause.PROJECTILE;
 
         // Provocation: a mob a vampire attacks may fight back.
-        if (aRace == Race.VAMPIRE && byEntity.getEntity() instanceof LivingEntity living
+        if (manager().isVampire(attacker) && byEntity.getEntity() instanceof LivingEntity living
                 && !(living instanceof Player)) {
             long expiry = System.currentTimeMillis()
                     + cfg.getLong("vampire.provoked-memory-seconds", 30L) * 1000L;
@@ -307,6 +347,16 @@ public class RaceListener implements Listener {
         }
 
         if (melee) {
+            // Lifesteal belongs to the vampire package (feeding axis): any
+            // vampire, whatever the host race. Applied on final damage.
+            if (manager().isVampire(attacker)) {
+                double heal = event.getFinalDamage() * cfg.getDouble("vampire.lifesteal-fraction", 0.20);
+                if (heal > 0) {
+                    var max = attacker.getAttribute(org.bukkit.attribute.Attribute.MAX_HEALTH);
+                    double maxHealth = max != null ? max.getValue() : 20.0;
+                    attacker.setHealth(Math.min(maxHealth, attacker.getHealth() + heal));
+                }
+            }
             switch (aRace) {
                 case ORC -> event.setDamage(event.getDamage() * cfg.getDouble("damage.orc-melee-multiplier", 1.15));
                 case HALFLING -> event.setDamage(event.getDamage() * cfg.getDouble("damage.halfling-melee-multiplier", 0.85));
@@ -318,15 +368,6 @@ public class RaceListener implements Listener {
                 case DEMON -> {
                     if (byEntity.getEntity() instanceof LivingEntity living) {
                         living.setFireTicks(Math.max(living.getFireTicks(), cfg.getInt("demon.ignite-ticks", 60)));
-                    }
-                }
-                case VAMPIRE -> {
-                    // Lifesteal, applied on final damage after all modifiers.
-                    double heal = event.getFinalDamage() * cfg.getDouble("vampire.lifesteal-fraction", 0.20);
-                    if (heal > 0) {
-                        var max = attacker.getAttribute(org.bukkit.attribute.Attribute.MAX_HEALTH);
-                        double maxHealth = max != null ? max.getValue() : 20.0;
-                        attacker.setHealth(Math.min(maxHealth, attacker.getHealth() + heal));
                     }
                 }
                 case AARAKOCRA -> plugin.getSpellManager().tryDiveBombHit(attacker, byEntity);
@@ -371,7 +412,8 @@ public class RaceListener implements Listener {
     public void onFeed(PlayerInteractEntityEvent event) {
         if (event.getHand() != EquipmentSlot.HAND) return;
         Player player = event.getPlayer();
-        if (manager().getRace(player) != Race.VAMPIRE) return;
+        // Feeding is the subrace's axis: any vampire drinks, any host race.
+        if (!manager().isVampire(player)) return;
         if (player.isSneaking()) return; // sneak + right-click is spell casting
         if (player.getGameMode() == GameMode.CREATIVE || player.getGameMode() == GameMode.SPECTATOR) return;
         if (player.getInventory().getItemInMainHand().getType() != Material.AIR) return;
@@ -386,7 +428,7 @@ public class RaceListener implements Listener {
         if (last != null && now - last < cooldownMillis) return;
 
         // Undead give nothing - including vampire players and the vampire's thrall.
-        if (target instanceof Player targetPlayer && manager().getRace(targetPlayer) == Race.VAMPIRE) {
+        if (target instanceof Player targetPlayer && manager().isVampire(targetPlayer)) {
             player.sendActionBar(Component.text("You cannot drink from the undead.", NamedTextColor.GRAY));
             return;
         }
@@ -428,6 +470,15 @@ public class RaceListener implements Listener {
         feedCooldowns.put(player.getUniqueId(), now);
         player.setFoodLevel(Math.min(20, player.getFoodLevel() + gain));
         player.setSaturation(Math.min(player.getFoodLevel(), player.getSaturation() + satGain));
+        // BLOOD-WARD: for a Blood Demon, every drink is also its key to water.
+        if (manager().isBloodDemon(player.getUniqueId())) {
+            boolean wasWarded = manager().isWarded(player.getUniqueId());
+            manager().grantWard(player.getUniqueId());
+            if (!wasWarded) {
+                player.sendActionBar(Component.text(
+                        "The blood-ward takes hold — water is safe, for a while.", NamedTextColor.DARK_PURPLE));
+            }
+        }
         player.getWorld().playSound(target.getLocation(), Sound.ENTITY_GENERIC_DRINK, 1.0f, 0.8f);
         player.getWorld().spawnParticle(Particle.DUST,
                 target.getLocation().add(0, 1.4, 0), 12, 0.25, 0.3, 0.25, 0,
@@ -533,6 +584,11 @@ public class RaceListener implements Listener {
         for (LivingEntity affected : event.getAffectedEntities()) {
             if (affected instanceof Player player && manager().getRace(player) == Race.DEMON
                     && event.getIntensity(player) > 0) {
+                // A warded Blood Demon shrugs splash water off like any rain.
+                if (manager().isBloodDemon(player.getUniqueId())
+                        && manager().isWarded(player.getUniqueId())) {
+                    continue;
+                }
                 player.damage(dmg);
             }
         }

@@ -20,12 +20,35 @@ import org.bukkit.potion.PotionEffectType;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 public class RaceManager {
+
+    /** A consented turning in progress: who sired it, and when it takes hold. */
+    public record PendingTurning(UUID sire, long completesAt) {}
+
+    /** A turning offer waiting on the target's answer (runtime only). */
+    public record TurningOffer(UUID sire, long expiresAt) {}
+
+    /** One sire->progeny link. Cured is a STATUS in the record, never an erasure. */
+    public static final class LineageEntry {
+        public final UUID sire;
+        public final long when;
+        public boolean cured;
+        LineageEntry(UUID sire, long when, boolean cured) {
+            this.sire = sire; this.when = when; this.cured = cured;
+        }
+    }
+
+    /** A race choice staged by /race select, applied by /race confirm. */
+    public record StagedSelection(Race race, Subrace subrace) {}
 
     private final ArgutusRaces plugin;
     private final File dataFile;
@@ -33,6 +56,19 @@ public class RaceManager {
 
     private final Map<UUID, Race> races = new HashMap<>();
     private final Map<UUID, Boolean> kits = new HashMap<>();
+    private final Map<UUID, Subrace> subraces = new HashMap<>();
+    private final Map<UUID, Long> vampireSince = new HashMap<>();
+    private final Map<UUID, Long> wardExpiry = new HashMap<>();
+    private final Map<UUID, PendingTurning> pendingTurnings = new HashMap<>();
+    private final Map<UUID, LineageEntry> lineage = new HashMap<>();
+    private final Set<UUID> pendingBaseChoice = new HashSet<>();
+    private final Set<UUID> known = new HashSet<>();
+
+    // Runtime-only state.
+    private final Map<UUID, TurningOffer> offers = new HashMap<>();        // target -> offer
+    private final Map<UUID, Long> sireCooldowns = new HashMap<>();          // sire -> ready at
+    private final Map<UUID, StagedSelection> staged = new HashMap<>();
+    private final Map<UUID, Long> sunSoftenUntil = new HashMap<>();         // failed-cure partial effect
 
     // Engine-managed potion effects (type -> amplifier) per player. Only effects
     // recorded here are ever removed by the plugin, so potions/beacons are safe.
@@ -62,6 +98,13 @@ public class RaceManager {
     public void load() {
         races.clear();
         kits.clear();
+        subraces.clear();
+        vampireSince.clear();
+        wardExpiry.clear();
+        pendingTurnings.clear();
+        lineage.clear();
+        pendingBaseChoice.clear();
+        known.clear();
         if (!dataFile.exists()) {
             data = new YamlConfiguration();
             return;
@@ -71,21 +114,106 @@ public class RaceManager {
             for (String key : data.getConfigurationSection("players").getKeys(false)) {
                 try {
                     UUID uuid = UUID.fromString(key);
-                    Race race = Race.fromName(data.getString("players." + key + ".race"));
+                    known.add(uuid);
+                    String base = "players." + key + ".";
+                    Race race = Race.fromName(data.getString(base + "race"));
                     if (race != null) races.put(uuid, race);
-                    kits.put(uuid, data.getBoolean("players." + key + ".kit", false));
+                    kits.put(uuid, data.getBoolean(base + "kit", false));
+                    Subrace sub = Subrace.fromName(data.getString(base + "subrace"));
+                    if (sub != null) subraces.put(uuid, sub);
+                    long since = data.getLong(base + "vampire-since", 0L);
+                    if (since > 0) vampireSince.put(uuid, since);
+                    long ward = data.getLong(base + "ward-until", 0L);
+                    if (ward > 0) wardExpiry.put(uuid, ward);
+                    String sireRaw = data.getString(base + "turning-sire");
+                    long completes = data.getLong(base + "turning-completes", 0L);
+                    if (sireRaw != null && completes > 0) {
+                        try {
+                            pendingTurnings.put(uuid, new PendingTurning(UUID.fromString(sireRaw), completes));
+                        } catch (IllegalArgumentException ignored) {
+                        }
+                    }
+                    if (data.getBoolean(base + "base-choice-pending", false)) {
+                        pendingBaseChoice.add(uuid);
+                    }
                 } catch (IllegalArgumentException ignored) {
                 }
             }
         }
+        if (data.isConfigurationSection("lineage")) {
+            for (String key : data.getConfigurationSection("lineage").getKeys(false)) {
+                try {
+                    UUID progeny = UUID.fromString(key);
+                    String base = "lineage." + key + ".";
+                    UUID sire = UUID.fromString(data.getString(base + "sire", ""));
+                    lineage.put(progeny, new LineageEntry(sire,
+                            data.getLong(base + "when", 0L), data.getBoolean(base + "cured", false)));
+                } catch (IllegalArgumentException ignored) {
+                }
+            }
+        }
+        migrateLegacyVampires();
+    }
+
+    /**
+     * The subrace migration (SPEC, settled 2026-11-27): the old standalone
+     * VAMPIRE race becomes base race + Vampire subrace. Tyler's record is
+     * settled law (TREANT + Vampire = the Cursed Treant); every other holder
+     * keeps the subrace and owes a one-time base-race choice at first login.
+     * Runs once — migrated records no longer read race=VAMPIRE.
+     */
+    private void migrateLegacyVampires() {
+        boolean changed = false;
+        for (UUID uuid : new ArrayList<>(races.keySet())) {
+            if (races.get(uuid) != Race.VAMPIRE) continue;
+            switch (SubraceLogic.migrationFor(uuid.toString(), "VAMPIRE")) {
+                case TYLER_CURSED_TREANT -> {
+                    races.put(uuid, Race.TREANT);
+                    subraces.put(uuid, Subrace.VAMPIRE);
+                    vampireSince.putIfAbsent(uuid, System.currentTimeMillis());
+                    plugin.getLogger().info("Subrace migration: " + uuid
+                            + " VAMPIRE -> TREANT + Vampire subrace (the Cursed Treant, settled).");
+                    changed = true;
+                }
+                case PROMPT_BASE_CHOICE -> {
+                    races.remove(uuid);
+                    subraces.put(uuid, Subrace.VAMPIRE);
+                    vampireSince.putIfAbsent(uuid, System.currentTimeMillis());
+                    pendingBaseChoice.add(uuid);
+                    plugin.getLogger().info("Subrace migration: " + uuid
+                            + " keeps the Vampire subrace and owes a base-race choice at login.");
+                    changed = true;
+                }
+                case NONE -> {
+                }
+            }
+        }
+        if (changed) save();
     }
 
     public void save() {
-        for (Map.Entry<UUID, Race> e : races.entrySet()) {
-            data.set("players." + e.getKey() + ".race", e.getValue().name());
+        for (UUID uuid : known) {
+            String base = "players." + uuid + ".";
+            Race race = races.get(uuid);
+            data.set(base + "race", race == null ? null : race.name());
+            data.set(base + "kit", kits.getOrDefault(uuid, false));
+            Subrace sub = subraces.get(uuid);
+            data.set(base + "subrace", sub == null ? null : sub.name());
+            data.set(base + "vampire-since", vampireSince.getOrDefault(uuid, 0L) > 0
+                    ? vampireSince.get(uuid) : null);
+            data.set(base + "ward-until", wardExpiry.getOrDefault(uuid, 0L) > 0
+                    ? wardExpiry.get(uuid) : null);
+            PendingTurning turning = pendingTurnings.get(uuid);
+            data.set(base + "turning-sire", turning == null ? null : turning.sire().toString());
+            data.set(base + "turning-completes", turning == null ? null : turning.completesAt());
+            data.set(base + "base-choice-pending", pendingBaseChoice.contains(uuid) ? true : null);
         }
-        for (Map.Entry<UUID, Boolean> e : kits.entrySet()) {
-            data.set("players." + e.getKey() + ".kit", e.getValue());
+        data.set("lineage", null);
+        for (Map.Entry<UUID, LineageEntry> e : lineage.entrySet()) {
+            String base = "lineage." + e.getKey() + ".";
+            data.set(base + "sire", e.getValue().sire.toString());
+            data.set(base + "when", e.getValue().when);
+            data.set(base + "cured", e.getValue().cured);
         }
         try {
             data.save(dataFile);
@@ -93,6 +221,8 @@ public class RaceManager {
             plugin.getLogger().warning("Could not save players.yml: " + ex.getMessage());
         }
     }
+
+    // ------------------------------------------------------------ base races
 
     public Race getRace(UUID uuid) {
         return races.get(uuid);
@@ -107,13 +237,30 @@ public class RaceManager {
     }
 
     public void setRace(Player player, Race race, boolean giveKitIfFirst) {
-        races.put(player.getUniqueId(), race);
+        setRace(player, race, null, giveKitIfFirst);
+    }
+
+    public void setRace(Player player, Race race, Subrace subrace, boolean giveKitIfFirst) {
+        UUID uuid = player.getUniqueId();
+        known.add(uuid);
+        races.put(uuid, race);
+        pendingBaseChoice.remove(uuid);
+        staged.remove(uuid);
+        if (subrace != null) {
+            boolean newlyCarried = subraces.get(uuid) != subrace;
+            subraces.put(uuid, subrace);
+            if (newlyCarried) vampireSince.put(uuid, System.currentTimeMillis());
+            if (subrace == Subrace.VAMPIRE) {
+                Bukkit.getPluginManager().callEvent(new SubraceGrantedEvent(
+                        uuid, subrace, SubraceLogic.GrantSource.SELECTION, null));
+            }
+        }
         clearManagedEffects(player);
         applyAttributes(player);
         updateTabPrefix(player);
-        if (giveKitIfFirst && !kits.getOrDefault(player.getUniqueId(), false)) {
+        if (giveKitIfFirst && !kits.getOrDefault(uuid, false)) {
             giveKit(player, race);
-            kits.put(player.getUniqueId(), true);
+            kits.put(uuid, true);
         }
         save();
     }
@@ -122,6 +269,288 @@ public class RaceManager {
     public void handleQuit(Player player) {
         managedEffects.remove(player.getUniqueId());
         drainDebt.remove(player.getUniqueId());
+        offers.remove(player.getUniqueId());
+        staged.remove(player.getUniqueId());
+    }
+
+    // --------------------------------------------------------------- subrace
+
+    public Subrace getSubrace(UUID uuid) {
+        return subraces.get(uuid);
+    }
+
+    public boolean isVampire(UUID uuid) {
+        return subraces.get(uuid) == Subrace.VAMPIRE || races.get(uuid) == Race.VAMPIRE;
+    }
+
+    public boolean isVampire(Player player) {
+        return isVampire(player.getUniqueId());
+    }
+
+    /**
+     * SUBRACE UNITY: the one effective-race function every ethnostate-facing
+     * consumer reads (Factions composition/homeland via its hook, NPC
+     * migration, recruitment). VAMPIRE when the subrace is carried, else the
+     * base race; null when the player has no base race yet.
+     */
+    public Race getEffectiveRace(UUID uuid) {
+        String id = SubraceLogic.effectiveRaceId(
+                races.get(uuid) == null ? null : races.get(uuid).name(),
+                subraces.get(uuid) == null ? null : subraces.get(uuid).name());
+        return id == null ? null : Race.fromName(id);
+    }
+
+    public String effectiveRaceId(UUID uuid) {
+        Race r = getEffectiveRace(uuid);
+        return r == null ? null : r.name().toLowerCase(java.util.Locale.ROOT);
+    }
+
+    /** Bespoke variant id ("CURSED_TREANT"/"BLOOD_DEMON") or null. */
+    public String variantOf(UUID uuid) {
+        Race base = races.get(uuid);
+        Subrace sub = subraces.get(uuid);
+        if (base == null || sub == null) return null;
+        return SubraceLogic.bespokeVariant(base.name(), sub.name());
+    }
+
+    public boolean isBloodDemon(UUID uuid) {
+        return "BLOOD_DEMON".equals(variantOf(uuid));
+    }
+
+    public boolean isCursedTreant(UUID uuid) {
+        return "CURSED_TREANT".equals(variantOf(uuid));
+    }
+
+    /** Player-facing identity: "Cursed Treant", "Dwarf-Vampire", "Dwarf". */
+    public String displayNameOf(UUID uuid) {
+        Race base = races.get(uuid);
+        Subrace sub = subraces.get(uuid);
+        if (base == null) {
+            return sub != null ? sub.getDisplayName() : "None";
+        }
+        return SubraceLogic.displayName(base.getDisplayName(),
+                sub == null ? null : sub.getDisplayName(), variantOf(uuid));
+    }
+
+    public NamedTextColor colorOf(UUID uuid) {
+        if (isVampire(uuid)) return Subrace.VAMPIRE.getColor();
+        Race base = races.get(uuid);
+        return base == null ? NamedTextColor.WHITE : base.getColor();
+    }
+
+    /** The signature active currently holding the slot (subrace wins). */
+    public String spellNameOf(UUID uuid) {
+        Race base = races.get(uuid);
+        Subrace sub = subraces.get(uuid);
+        if (base == null) return sub != null ? sub.getSignatureSpellName() : "";
+        return SubraceLogic.signatureSpellName(base.getSpellName(),
+                sub == null ? null : sub.name(),
+                sub == null ? null : sub.getSignatureSpellName());
+    }
+
+    public long vampireSinceMillis(UUID uuid) {
+        return isVampire(uuid) ? vampireSince.getOrDefault(uuid, 0L) : 0L;
+    }
+
+    public boolean hasPendingBaseChoice(UUID uuid) {
+        return pendingBaseChoice.contains(uuid);
+    }
+
+    // ------------------------------------------------------------ grant/cure
+
+    /**
+     * THE grant door. Every subrace grant in the game flows through here,
+     * tagged with its GrantSource — the complete list of doors lives in
+     * SubraceLogic.GrantSource, and there is no passive-spread value in it.
+     */
+    public boolean grantSubrace(UUID uuid, Subrace subrace, SubraceLogic.GrantSource source, UUID sire) {
+        if (subrace == null || subraces.containsKey(uuid)) return false;
+        known.add(uuid);
+        subraces.put(uuid, subrace);
+        if (subrace == Subrace.VAMPIRE) {
+            vampireSince.put(uuid, System.currentTimeMillis());
+            if (sire != null) {
+                lineage.put(uuid, new LineageEntry(sire, System.currentTimeMillis(), false));
+            }
+        }
+        pendingTurnings.remove(uuid);
+        save();
+        Bukkit.getPluginManager().callEvent(new SubraceGrantedEvent(uuid, subrace, source, sire));
+        Player online = Bukkit.getPlayer(uuid);
+        if (online != null) {
+            clearManagedEffects(online);
+            applyAttributes(online);
+            updateTabPrefix(online);
+        }
+        return true;
+    }
+
+    /**
+     * The pluggable grant hook: external systems (the hybrid's Vampirism mod
+     * among them) request a grant through here. Spec/wiring only — no mod
+     * bridge is built into this plugin.
+     */
+    public boolean grantSubraceFromHook(UUID uuid, String subraceName) {
+        Subrace sub = Subrace.fromName(subraceName);
+        if (sub == null) return false;
+        return grantSubrace(uuid, sub, SubraceLogic.GrantSource.MOD_HOOK, null);
+    }
+
+    /**
+     * Removes the Vampire subrace (the faith rite in ArgutusFaith calls this
+     * after its own checks; /race cure is the admin route). The thrall is
+     * dismissed as RELEASED, the base race's signature active returns with
+     * the slot, and the sire line keeps the record — cured is a status, not
+     * an erasure. Returns false when the player is not a vampire.
+     */
+    public boolean cureVampire(UUID uuid) {
+        if (subraces.get(uuid) != Subrace.VAMPIRE) return false;
+        subraces.remove(uuid);
+        vampireSince.remove(uuid);
+        wardExpiry.remove(uuid);
+        sunSoftenUntil.remove(uuid);
+        LineageEntry entry = lineage.get(uuid);
+        if (entry != null) entry.cured = true;
+        plugin.getSpellManager().releaseThrall(uuid);
+        save();
+        Player online = Bukkit.getPlayer(uuid);
+        if (online != null) {
+            clearManagedEffects(online);
+            applyAttributes(online);
+            updateTabPrefix(online);
+        }
+        return true;
+    }
+
+    /** Failed cathedral rite: the sunlight axis softens for a time (never worse). */
+    public void noteFailedCure(UUID uuid) {
+        long minutes = plugin.getConfig().getLong("subrace.cure.sun-soften-minutes", 60L);
+        sunSoftenUntil.put(uuid, System.currentTimeMillis() + minutes * 60_000L);
+    }
+
+    public boolean sunSoftened(UUID uuid) {
+        return sunSoftenUntil.getOrDefault(uuid, 0L) > System.currentTimeMillis();
+    }
+
+    public double sunDamageFactor(UUID uuid) {
+        return sunSoftened(uuid)
+                ? plugin.getConfig().getDouble("subrace.cure.sun-soften-factor", 0.5) : 1.0;
+    }
+
+    // --------------------------------------------------------------- lineage
+
+    public UUID sireOf(UUID uuid) {
+        LineageEntry e = lineage.get(uuid);
+        return e == null ? null : e.sire;
+    }
+
+    public LineageEntry lineageOf(UUID uuid) {
+        return lineage.get(uuid);
+    }
+
+    public int progenyCount(UUID sire) {
+        int n = 0;
+        for (LineageEntry e : lineage.values()) {
+            if (e.sire.equals(sire)) n++;
+        }
+        return n;
+    }
+
+    // --------------------------------------------------------------- turning
+
+    public void createOffer(UUID target, UUID sire, long expiresAt) {
+        offers.put(target, new TurningOffer(sire, expiresAt));
+    }
+
+    public TurningOffer offerOf(UUID target) {
+        TurningOffer offer = offers.get(target);
+        if (offer != null && offer.expiresAt() <= System.currentTimeMillis()) {
+            offers.remove(target);
+            return null;
+        }
+        return offer;
+    }
+
+    public void clearOffer(UUID target) {
+        offers.remove(target);
+    }
+
+    public boolean sireOnCooldown(UUID sire) {
+        return sireCooldowns.getOrDefault(sire, 0L) > System.currentTimeMillis();
+    }
+
+    public long sireCooldownRemainingSeconds(UUID sire) {
+        long left = sireCooldowns.getOrDefault(sire, 0L) - System.currentTimeMillis();
+        return left <= 0 ? 0 : (left + 999) / 1000;
+    }
+
+    public void stampSireCooldown(UUID sire) {
+        long secs = plugin.getConfig().getLong("subrace.turning.cooldown-seconds", 300L);
+        sireCooldowns.put(sire, System.currentTimeMillis() + secs * 1000L);
+    }
+
+    public void beginTurning(UUID target, UUID sire, long completesAt) {
+        pendingTurnings.put(target, new PendingTurning(sire, completesAt));
+        save();
+    }
+
+    public PendingTurning pendingTurningOf(UUID uuid) {
+        return pendingTurnings.get(uuid);
+    }
+
+    /**
+     * Completes every due turning (called on the engine tick and at login).
+     * The subrace takes hold through the single grant door, source TURNING.
+     */
+    public List<UUID> completeDueTurnings() {
+        long now = System.currentTimeMillis();
+        List<UUID> done = new ArrayList<>();
+        for (Map.Entry<UUID, PendingTurning> e : new ArrayList<>(pendingTurnings.entrySet())) {
+            if (SubraceLogic.turningComplete(now, e.getValue().completesAt())) {
+                pendingTurnings.remove(e.getKey());
+                if (grantSubrace(e.getKey(), Subrace.VAMPIRE,
+                        SubraceLogic.GrantSource.TURNING, e.getValue().sire())) {
+                    done.add(e.getKey());
+                }
+            }
+        }
+        return done;
+    }
+
+    // ------------------------------------------------------------ blood-ward
+
+    /** A blood drink takes hold: the Blood Demon's water tolerance starts now. */
+    public void grantWard(UUID uuid) {
+        long minutes = plugin.getConfig().getLong("blood-demon.ward-minutes", 5L);
+        wardExpiry.put(uuid, SubraceLogic.wardExpiry(System.currentTimeMillis(), minutes));
+        save();
+    }
+
+    public boolean isWarded(UUID uuid) {
+        return SubraceLogic.wardActive(System.currentTimeMillis(), wardExpiry.getOrDefault(uuid, 0L));
+    }
+
+    public long wardRemainingSeconds(UUID uuid) {
+        long left = wardExpiry.getOrDefault(uuid, 0L) - System.currentTimeMillis();
+        return left <= 0 ? 0 : (left + 999) / 1000;
+    }
+
+    public long wardExpiryOf(UUID uuid) {
+        return wardExpiry.getOrDefault(uuid, 0L);
+    }
+
+    // ------------------------------------------------------- staged selection
+
+    public void stageSelection(UUID uuid, StagedSelection selection) {
+        staged.put(uuid, selection);
+    }
+
+    public StagedSelection stagedOf(UUID uuid) {
+        return staged.get(uuid);
+    }
+
+    public void clearStaged(UUID uuid) {
+        staged.remove(uuid);
     }
 
     // ------------------------------------------------------------- attributes
@@ -321,11 +750,11 @@ public class RaceManager {
 
     public void updateTabPrefix(Player player) {
         Race race = getRace(player);
-        if (race == null) {
+        if (race == null && getSubrace(player.getUniqueId()) == null) {
             player.playerListName(Component.text(player.getName()));
         } else {
             player.playerListName(
-                    Component.text("[" + race.getDisplayName() + "] ", race.getColor())
+                    Component.text("[" + displayNameOf(player.getUniqueId()) + "] ", colorOf(player.getUniqueId()))
                             .append(Component.text(player.getName(), NamedTextColor.WHITE)));
         }
     }

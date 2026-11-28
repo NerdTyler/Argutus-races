@@ -70,32 +70,44 @@ public class SpellManager implements Listener {
         if (!player.isSneaking()) return;
         if (player.getInventory().getItemInMainHand().getType() != Material.AIR) return;
 
+        tryCast(player);
+    }
+
+    /** The /race spell entry point — the same cast path as the interact gesture. */
+    public void tryCast(Player player) {
         Race race = plugin.getRaceManager().getRace(player);
-        if (race == null) {
+        if (race == null && !plugin.getRaceManager().isVampire(player)) {
             player.sendActionBar(Component.text("Pick a race first - /race menu", NamedTextColor.GOLD));
             return;
         }
 
+        // The signature slot: a carried Vampire subrace puts Summon Thrall
+        // in the slot, whatever the base race's own active is.
+        String spellName = plugin.getRaceManager().spellNameOf(player.getUniqueId());
         long now = System.currentTimeMillis();
         long expiry = cooldowns.getOrDefault(player.getUniqueId(), 0L);
         if (now < expiry) {
             long seconds = (expiry - now + 999) / 1000;
             player.sendActionBar(Component.text(
-                    race.getSpellName() + " is on cooldown (" + seconds + "s)", NamedTextColor.GRAY));
+                    spellName + " is on cooldown (" + seconds + "s)", NamedTextColor.GRAY));
             return;
         }
 
         boolean cast = castSpell(player, race);
         if (cast) {
-            long cdSeconds = cooldownSeconds(race);
+            long cdSeconds = cooldownSeconds(player, race);
             cooldowns.put(player.getUniqueId(), now + cdSeconds * 1000L);
-            player.sendActionBar(Component.text("Cast " + race.getSpellName() + "!", race.getColor()));
+            player.sendActionBar(Component.text("Cast " + spellName + "!",
+                    plugin.getRaceManager().colorOf(player.getUniqueId())));
             player.playSound(player.getLocation(), Sound.ENTITY_ILLUSIONER_CAST_SPELL, 0.7f, 1.0f);
         }
     }
 
-    private long cooldownSeconds(Race race) {
+    private long cooldownSeconds(Player player, Race race) {
         var cfg = plugin.getConfig();
+        if (plugin.getRaceManager().isVampire(player)) {
+            return cfg.getLong("vampire.spell.cooldown-seconds", 90);
+        }
         return switch (race) {
             case HUMAN -> cfg.getLong("spells.human.cooldown-seconds", 90);
             case ELF -> cfg.getLong("spells.elf.cooldown-seconds", 60);
@@ -119,6 +131,12 @@ public class SpellManager implements Listener {
 
     private boolean castSpell(Player player, Race race) {
         var cfg = plugin.getConfig();
+        // Slot rule first: any vampire casts Summon Thrall, not the host
+        // race's active (the subrace wins the slot while it is carried).
+        if (plugin.getRaceManager().isVampire(player)) {
+            spawnThrall(player);
+            return true;
+        }
         switch (race) {
             case HUMAN -> {
                 double heal = cfg.getDouble("spells.human.heal", 6.0);
@@ -477,6 +495,23 @@ public class SpellManager implements Listener {
     public void unregisterThrall(Entity entity) {
         ThrallInfo info = thralls.remove(entity.getUniqueId());
         if (info != null) thrallByOwner.remove(info.owner, entity.getUniqueId());
+    }
+
+    /**
+     * Cure corollary: when the subrace lifts, Summon Thrall goes with it —
+     * a summoned thrall is RELEASED (dismissed where it stands), never
+     * killed, and the record of its service ends there.
+     */
+    public void releaseThrall(UUID owner) {
+        UUID entityId = thrallByOwner.remove(owner);
+        if (entityId == null) return;
+        thralls.remove(entityId);
+        Entity entity = Bukkit.getEntity(entityId);
+        if (entity != null && !entity.isDead()) {
+            entity.getWorld().spawnParticle(Particle.PORTAL, entity.getLocation().add(0, 1, 0),
+                    20, 0.4, 0.8, 0.4, 0.2);
+            entity.remove();
+        }
     }
 
     public void removeAllThralls() {
