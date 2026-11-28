@@ -188,6 +188,25 @@ subrace:
     # R49 reconciliation: the rite's lift is PROVISIONAL until Faith's
     # confirmation pilgrimage confirms it (deadline + staged relapse
     # are Faith-owned: pilgrimage.confirmation-deadline-days etc.).
+  ritual:
+    # ---------------------------------------------------------------
+    # DOOR 4 — THE RITE OF THE FIRST NIGHT (Tyler 2026-11-28): a
+    # non-vampire turns THEMSELVES by dark ritual — no sire, no bite.
+    # Night only, and a live Faith blessing bars the rite exactly as
+    # it bars Door 3 (the sickness cannot take root while it holds;
+    # the blessing must lapse first). Offerings are consumed on
+    # SUCCESS only; a failed rite consumes nothing and may be retried
+    # the same night. No cooldown: success makes you a vampire, and
+    # the already-vampire check bars any repeat.
+    night-start: 13000
+    night-end: 23000
+    # The blood price: health falls to this (HP) and hunger empties.
+    health-after: 2.0
+    hunger-after: 0
+    offerings:
+      ROTTEN_FLESH: 16
+      FERMENTED_SPIDER_EYE: 4
+      GHAST_TEAR: 1
   # ---------------------------------------------------------------
   # DOOR 3 — ACCIDENTAL TRANSMISSION (Tyler 2026-11-27 21:13/21:14).
   # Per-feeding chance the victim turns. Consent governs Door 2 ONLY;

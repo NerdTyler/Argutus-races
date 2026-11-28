@@ -44,11 +44,17 @@ public class RaceManager {
         public boolean cured;
         /** Door 3: true when the feeder turned this victim BY ACCIDENT at a feeding. */
         public final boolean accidental;
+        /** Door 4: true when the carrier turned THEMSELVES by the Rite of the First Night (sire = self). */
+        public final boolean ritual;
         LineageEntry(UUID sire, long when, boolean cured) {
             this(sire, when, cured, false);
         }
         LineageEntry(UUID sire, long when, boolean cured, boolean accidental) {
+            this(sire, when, cured, accidental, false);
+        }
+        LineageEntry(UUID sire, long when, boolean cured, boolean accidental, boolean ritual) {
             this.sire = sire; this.when = when; this.cured = cured; this.accidental = accidental;
+            this.ritual = ritual;
         }
     }
 
@@ -181,7 +187,8 @@ public class RaceManager {
                     vampireHistory.add(progeny);
                     lineage.put(progeny, new LineageEntry(sire,
                             data.getLong(base + "when", 0L), data.getBoolean(base + "cured", false),
-                            data.getBoolean(base + "accidental", false)));
+                            data.getBoolean(base + "accidental", false),
+                            data.getBoolean(base + "ritual", false)));
                 } catch (IllegalArgumentException ignored) {
                 }
             }
@@ -287,6 +294,7 @@ public class RaceManager {
             data.set(base + "when", e.getValue().when);
             data.set(base + "cured", e.getValue().cured);
             data.set(base + "accidental", e.getValue().accidental ? true : null);
+            data.set(base + "ritual", e.getValue().ritual ? true : null);
         }
         try {
             data.save(dataFile);
@@ -443,10 +451,12 @@ public class RaceManager {
     }
 
     /**
-     * The grant door, with the Door 3 lineage marker. An ACCIDENTAL grant
+     * The grant door, with the lineage markers. An ACCIDENTAL grant
      * records the feeder as sire with accidental=true — the record tells
      * the truth even when the sire cannot (the feeder is never notified
-     * by the accidental path; see RaceListener).
+     * by the accidental path; see RaceListener). A RITUAL grant (Door 4)
+     * records the seeker as their OWN sire with ritual=true — nobody
+     * turned them; they turned themselves.
      */
     public boolean grantSubrace(UUID uuid, Subrace subrace, SubraceLogic.GrantSource source, UUID sire,
                                 boolean accidental) {
@@ -457,7 +467,8 @@ public class RaceManager {
             vampireHistory.add(uuid);
             vampireSince.put(uuid, System.currentTimeMillis());
             if (sire != null) {
-                lineage.put(uuid, new LineageEntry(sire, System.currentTimeMillis(), false, accidental));
+                lineage.put(uuid, new LineageEntry(sire, System.currentTimeMillis(), false, accidental,
+                        SubraceLogic.ritualLineage(source)));
             }
         }
         pendingTurnings.remove(uuid);
@@ -602,8 +613,9 @@ public class RaceManager {
 
     public int progenyCount(UUID sire) {
         int n = 0;
-        for (LineageEntry e : lineage.values()) {
-            if (e.sire.equals(sire)) n++;
+        for (Map.Entry<UUID, LineageEntry> entry : lineage.entrySet()) {
+            // A self-sire link (Door 4 ritual) is not progeny: nobody sires themselves.
+            if (entry.getValue().sire.equals(sire) && !entry.getKey().equals(sire)) n++;
         }
         return n;
     }

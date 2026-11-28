@@ -45,6 +45,11 @@ public class MenuManager implements Listener {
         @Override public Inventory getInventory() { return null; }
     }
 
+    /** The Door 4 ritual confirm menu (GUI surface of /race ritual). */
+    public static final class RitualHolder implements InventoryHolder {
+        @Override public Inventory getInventory() { return null; }
+    }
+
     // Fixed grid slots for the race buttons (rows 2 and 3 of a 45-slot GUI).
     private static final int[] SLOTS = {10, 11, 12, 13, 14, 15, 16, 20, 21, 22, 23};
     private static final int VAMPIRE_SLOT = 23;
@@ -273,6 +278,10 @@ public class MenuManager implements Listener {
                 lineageLore.add("ACCIDENTAL — turned at a feeding;");
                 lineageLore.add("the sire may never have known.");
             }
+            if (lineage != null && lineage.ritual) {
+                lineageLore.add("RITUAL — self-turned by the Rite");
+                lineageLore.add("of the First Night; the sire is the self.");
+            }
             if (lineage != null && lineage.cured) {
                 lineageLore.add("Cured once — provisional until pilgrimage-confirmed (R49).");
             }
@@ -283,6 +292,38 @@ public class MenuManager implements Listener {
         }
         inv.setItem(22, makeItem(Material.BOOK,
                 Component.text("Lineage", NamedTextColor.DARK_RED), lineageLore));
+
+        boolean vampire = manager.isVampire(player);
+        inv.setItem(24, makeItem(Material.WITHER_SKELETON_SKULL,
+                Component.text("Rite of the First Night", NamedTextColor.DARK_RED),
+                vampire
+                        ? List.of("You already carry the Vampire subrace —",
+                                "the rite has nothing to give you.")
+                        : List.of("Door 4: turn YOURSELF — no sire, no bite.",
+                                "Night, unblessed, offerings in hand,",
+                                "and a blood price. Click to view the rite.")));
+        player.openInventory(inv);
+    }
+
+    // ------------------------------------------------------- ritual menu
+
+    /**
+     * The ritual menu (GUI surface of /race ritual): the same disclosure,
+     * requirements and live status as the text surface, with an explicit
+     * CONFIRM step — the click runs RaceCommand.performRitual, which
+     * re-checks every condition and consumes nothing on failure.
+     */
+    public void openRitualMenu(Player player) {
+        Inventory inv = Bukkit.createInventory(new RitualHolder(), 27,
+                Component.text("Rite of the First Night", NamedTextColor.DARK_RED));
+        inv.setItem(13, makeItem(Material.WITHER_SKELETON_SKULL,
+                Component.text("The Rite", NamedTextColor.DARK_RED),
+                plugin.getRaceCommand().ritualInfoLines(player)));
+        inv.setItem(11, makeItem(Material.EMERALD_BLOCK,
+                Component.text("PERFORM THE RITE", NamedTextColor.GREEN),
+                List.of("Turn yourself — this is the confirm step")));
+        inv.setItem(15, makeItem(Material.REDSTONE_BLOCK,
+                Component.text("BACK", NamedTextColor.RED), List.of("Return to the race hub")));
         player.openInventory(inv);
     }
 
@@ -299,6 +340,10 @@ public class MenuManager implements Listener {
             handleConfirmClick(player, event.getRawSlot(), holder);
         } else if (event.getInventory().getHolder() instanceof HubHolder) {
             event.setCancelled(true);
+            if (event.getRawSlot() == 24) openRitualMenu(player);
+        } else if (event.getInventory().getHolder() instanceof RitualHolder) {
+            event.setCancelled(true);
+            handleRitualClick(player, event.getRawSlot());
         } else if (event.getInventory().getHolder() instanceof TurningHolder holder) {
             event.setCancelled(true);
             handleTurningClick(player, event.getRawSlot(), holder);
@@ -339,6 +384,15 @@ public class MenuManager implements Listener {
             }
         } else if (slot == 15) {
             openPickMenu(player);
+        }
+    }
+
+    private void handleRitualClick(Player player, int slot) {
+        if (slot == 11) {
+            player.closeInventory();
+            plugin.getRaceCommand().performRitual(player);
+        } else if (slot == 15) {
+            openHub(player);
         }
     }
 

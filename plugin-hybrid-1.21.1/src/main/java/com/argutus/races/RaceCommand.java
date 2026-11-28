@@ -3,18 +3,27 @@ package com.argutus.races;
 import com.argutus.races.hook.NpcsHook;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.title.Title;
 import org.bukkit.Bukkit;
+import org.bukkit.Material;
+import org.bukkit.Particle;
+import org.bukkit.World;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.TabCompleter;
+import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
+import org.bukkit.inventory.ItemStack;
 import org.bukkit.util.RayTraceResult;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -44,6 +53,7 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
             case "info" -> handleInfo(sender, args);
             case "spell" -> handleSpell(sender);
             case "turn" -> handleTurn(sender, args);
+            case "ritual" -> handleRitual(sender, args);
             case "accept" -> handleAccept(sender);
             case "decline" -> handleDecline(sender);
             case "cure" -> handleCure(sender, args);
@@ -72,6 +82,8 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
                 .append(Component.text(" - cast your signature ability (left-click also works)", NamedTextColor.GRAY)));
         sender.sendMessage(Component.text("/race turn [player]", NamedTextColor.YELLOW)
                 .append(Component.text(" - offer the turning (vampires; no target = the citizen you face)", NamedTextColor.GRAY)));
+        sender.sendMessage(Component.text("/race ritual [confirm]", NamedTextColor.YELLOW)
+                .append(Component.text(" - the Rite of the First Night: turn YOURSELF (Door 4; night, unblessed, offerings)", NamedTextColor.GRAY)));
         sender.sendMessage(Component.text("/race accept / /race decline", NamedTextColor.YELLOW)
                 .append(Component.text(" - answer a turning offer", NamedTextColor.GRAY)));
         sender.sendMessage(Component.text("/race cure", NamedTextColor.YELLOW)
@@ -281,6 +293,8 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
                 sender.sendMessage(Component.text("Sire: " + (sireName == null ? sire.toString() : sireName)
                         + (lineage != null && lineage.accidental
                         ? " (ACCIDENTAL — turned at a feeding; the sire may never have known)" : "")
+                        + (lineage != null && lineage.ritual
+                        ? " (RITUAL — self-turned by the Rite of the First Night; the sire is the self)" : "")
                         + (lineage != null && lineage.cured
                         ? " (this line was cured once — a cure is provisional until pilgrimage-confirmed, R49)" : ""),
                         NamedTextColor.DARK_RED));
@@ -532,6 +546,179 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
         return declineTurning(player);
     }
 
+    // ------------------------------------------------- door 4: the rite
+
+    /**
+     * DOOR 4 — THE RITE OF THE FIRST NIGHT (Tyler 2026-11-28). The
+     * offerings the rite consumes, from config (material name -> count);
+     * the cited defaults apply when the config section is absent.
+     */
+    public Map<String, Integer> ritualRequiredOfferings() {
+        Map<String, Integer> required = new LinkedHashMap<>();
+        ConfigurationSection sec = plugin.getConfig().getConfigurationSection("subrace.ritual.offerings");
+        if (sec != null) {
+            for (String key : sec.getKeys(false)) {
+                int n = sec.getInt(key, 0);
+                if (n > 0) required.put(key.trim().toUpperCase(Locale.ROOT), n);
+            }
+        }
+        if (required.isEmpty()) {
+            required.put("ROTTEN_FLESH", 16);
+            required.put("FERMENTED_SPIDER_EYE", 4);
+            required.put("GHAST_TEAR", 1);
+        }
+        return required;
+    }
+
+    private Map<String, Integer> ritualCarried(Player player) {
+        Map<String, Integer> carried = new HashMap<>();
+        for (ItemStack stack : player.getInventory().getStorageContents()) {
+            if (stack == null || stack.getType() == Material.AIR) continue;
+            carried.merge(stack.getType().name(), stack.getAmount(), Integer::sum);
+        }
+        return carried;
+    }
+
+    /** The one eligibility decision for the rite (SubraceLogic owns the rules). */
+    public SubraceLogic.RitualEligibility ritualEligibilityOf(Player player) {
+        boolean night = SubraceLogic.ritualNight(player.getWorld().getTime(),
+                plugin.getConfig().getLong("subrace.ritual.night-start", 13000L),
+                plugin.getConfig().getLong("subrace.ritual.night-end", 23000L));
+        boolean offerings = SubraceLogic.offeringsPresent(ritualCarried(player), ritualRequiredOfferings());
+        return SubraceLogic.ritualEligibility(
+                manager().isVampire(player),
+                plugin.getFaithHook().isBlessed(player.getUniqueId()),
+                night, offerings);
+    }
+
+    /** Why the rite cannot be performed right now, or null when it can. Shared by text and GUI. */
+    public String ritualBlockReason(Player player) {
+        return switch (ritualEligibilityOf(player)) {
+            case ELIGIBLE -> null;
+            case ALREADY_VAMPIRE -> "You already carry the Vampire subrace — the rite has nothing to give you.";
+            case BLESSED -> "A Faith blessing holds over you, and while it holds vampirism cannot take root "
+                    + "at all. The rite would fail: the blessing must lapse first.";
+            case NOT_NIGHT -> "The rite belongs to the night. The sun is up — wait for darkness.";
+            case MISSING_OFFERINGS -> "The offerings are incomplete: still needed — "
+                    + missingText(player) + ". Nothing was consumed.";
+        };
+    }
+
+    private String missingText(Player player) {
+        List<String> parts = new ArrayList<>();
+        for (var e : SubraceLogic.offeringsMissing(ritualCarried(player), ritualRequiredOfferings()).entrySet()) {
+            parts.add(e.getValue() + "x " + prettyMaterial(e.getKey()));
+        }
+        return String.join(", ", parts);
+    }
+
+    private static String prettyMaterial(String materialName) {
+        return materialName.toLowerCase(Locale.ROOT).replace('_', ' ');
+    }
+
+    /** The disclosure + requirements + live status lines. Text surface; the GUI lore mirrors these. */
+    public List<String> ritualInfoLines(Player player) {
+        List<String> lines = new ArrayList<>();
+        lines.add("=== Rite of the First Night ===");
+        lines.add("A dark rite by which the living turn THEMSELVES — no sire, no bite, no one's permission.");
+        lines.add("If you complete it:");
+        lines.add("- You carry the Vampire subrace over your base race, which does not change.");
+        lines.add("- Summon Thrall REPLACES your signature active while the subrace is carried.");
+        lines.add("- Sun burns you; beds refuse you; blood feeds you and ordinary food counts half.");
+        lines.add("- It lifts ONLY by a faith rite at a church — provisional until a confirmation pilgrimage seals it.");
+        Race base = manager().getRace(player);
+        if (base != null) {
+            String variant = SubraceLogic.bespokeVariant(base.name(), Subrace.VAMPIRE.name());
+            if (variant != null) {
+                lines.add("- Your pairing is a bespoke variant: " + SubraceLogic.variantDisplayName(variant) + ".");
+            }
+        }
+        lines.add("The rite demands night, no Faith blessing upon you, and these offerings (consumed on success only):");
+        Map<String, Integer> carried = ritualCarried(player);
+        for (var e : ritualRequiredOfferings().entrySet()) {
+            int have = carried.getOrDefault(e.getKey(), 0);
+            lines.add("- " + prettyMaterial(e.getKey()) + " x" + e.getValue()
+                    + " — you carry " + have + (have >= e.getValue() ? " (ready)" : ""));
+        }
+        double price = plugin.getConfig().getDouble("subrace.ritual.health-after", 2.0);
+        lines.add("The blood price: your health falls to " + price + " and your hunger empties.");
+        String block = ritualBlockReason(player);
+        lines.add(block == null
+                ? "Every condition holds. Confirm with /race ritual confirm — there is no undo but the Faith cure."
+                : block);
+        return lines;
+    }
+
+    private boolean handleRitual(CommandSender sender, String[] args) {
+        if (!(sender instanceof Player player)) {
+            sender.sendMessage(Component.text("Only players can perform the rite.", NamedTextColor.RED));
+            return true;
+        }
+        if (args.length >= 2 && args[1].equalsIgnoreCase("confirm")) {
+            return performRitual(player);
+        }
+        for (String line : ritualInfoLines(player)) {
+            sender.sendMessage(Component.text(line, NamedTextColor.DARK_RED));
+        }
+        return true;
+    }
+
+    /**
+     * The rite itself — GUI and text share this exact path (Interface Law
+     * parity). Every condition is re-checked at confirm; a failed rite
+     * consumes NOTHING. On success the turning flows through the same one
+     * grant door as deliberate turning, source RITUAL, sire = self.
+     */
+    public boolean performRitual(Player player) {
+        String block = ritualBlockReason(player);
+        if (block != null) {
+            player.sendMessage(Component.text(block, NamedTextColor.RED));
+            return true;
+        }
+        Map<String, Integer> required = ritualRequiredOfferings();
+        for (var e : required.entrySet()) {
+            Material mat = Material.matchMaterial(e.getKey());
+            if (mat != null) player.getInventory().removeItem(new ItemStack(mat, e.getValue()));
+        }
+        boolean granted = manager().grantSubrace(player.getUniqueId(), Subrace.VAMPIRE,
+                SubraceLogic.GrantSource.RITUAL, player.getUniqueId());
+        if (!granted) {
+            // Unreachable in practice (eligibility was just checked on this
+            // tick) — but a rite that did not take never keeps the offerings.
+            for (var e : required.entrySet()) {
+                Material mat = Material.matchMaterial(e.getKey());
+                if (mat != null) player.getInventory().addItem(new ItemStack(mat, e.getValue()));
+            }
+            player.sendMessage(Component.text("The rite falters — the offerings are returned to you.",
+                    NamedTextColor.RED));
+            return true;
+        }
+        // The blood price.
+        double price = Math.max(0.5, plugin.getConfig().getDouble("subrace.ritual.health-after", 2.0));
+        if (player.getHealth() > price) player.setHealth(price);
+        int hunger = Math.max(0, Math.min(20, plugin.getConfig().getInt("subrace.ritual.hunger-after", 0)));
+        player.setFoodLevel(hunger);
+        player.setSaturation(0.0f);
+        // Theater.
+        World world = player.getWorld();
+        world.strikeLightningEffect(player.getLocation());
+        world.spawnParticle(Particle.PORTAL, player.getLocation().add(0, 1, 0), 60, 0.5, 1.0, 0.5, 0.3);
+        world.spawnParticle(Particle.ASH, player.getLocation().add(0, 1, 0), 40, 0.5, 1.0, 0.5, 0.05);
+        player.showTitle(Title.title(
+                Component.text("THE FIRST NIGHT", NamedTextColor.DARK_RED),
+                Component.text("You are no longer what you were.", NamedTextColor.GRAY)));
+        Bukkit.broadcast(Component.text(player.getName()
+                + " has performed the Rite of the First Night — and risen.", NamedTextColor.DARK_RED));
+        plugin.getAnnalsHook().record("RITUAL",
+                player.getName() + " performed the Rite of the First Night and turned themselves, "
+                        + "now carrying the Vampire subrace (Door 4 — self-rite, no sire).");
+        player.sendMessage(Component.text("The rite is done. You rise as a "
+                + manager().displayNameOf(player.getUniqueId())
+                + ". Summon Thrall holds your signature slot; the sun is no longer yours; "
+                + "a faith rite at a church is the only cure.", NamedTextColor.DARK_RED));
+        return true;
+    }
+
     // ------------------------------------------------- status / hub / accident
 
     /** Text surface for onset / exposure / blessing / lineage — full parity with the hub GUI. */
@@ -568,6 +755,7 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
             String sireName = Bukkit.getOfflinePlayer(sire).getName();
             sender.sendMessage(Component.text("Lineage sire: " + (sireName == null ? sire.toString() : sireName)
                     + (lineage != null && lineage.accidental ? " (ACCIDENTAL)" : "")
+                    + (lineage != null && lineage.ritual ? " (RITUAL — self-turned, Door 4)" : "")
                     + (lineage != null && lineage.cured ? " (cured once — provisional until confirmed, R49)" : ""),
                     NamedTextColor.DARK_RED));
             sender.sendMessage(Component.text("Progeny turned: " + manager.progenyCount(uuid), NamedTextColor.DARK_RED));
@@ -741,7 +929,7 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
         if (args.length == 1) {
             List<String> subs = new ArrayList<>(List.of(
                     "menu", "select", "confirm", "help", "perks", "info", "spell",
-                    "turn", "accept", "decline", "cure", "status", "hub"));
+                    "turn", "ritual", "accept", "decline", "cure", "status", "hub"));
             if (sender.hasPermission("argutusraces.admin")) {
                 subs.add("set");
                 subs.add("reload");
@@ -759,6 +947,7 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
                     for (Race r : Race.selectableBases()) addIfMatches(out, r.name().toLowerCase(Locale.ROOT), args[1]);
                     addIfMatches(out, "vampire", args[1]);
                 }
+                case "ritual" -> addIfMatches(out, "confirm", args[1]);
                 case "info", "turn", "cure", "set", "status", "accident" -> {
                     for (Player p : Bukkit.getOnlinePlayers()) addIfMatches(out, p.getName(), args[1]);
                 }

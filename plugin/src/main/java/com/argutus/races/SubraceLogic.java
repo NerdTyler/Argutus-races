@@ -19,10 +19,13 @@ public final class SubraceLogic {
      * is always somebody's campaign, or — Door 3 — somebody's carelessness
      * at the feeding). ACCIDENTAL_FEEDING is NOT a passive door: it fires
      * only inside the deliberate blood-feeding act, on a per-feeding roll.
+     * RITUAL (Door 4, Tyler 2026-11-28) is a deliberate SELF-turning by rite:
+     * the seeker performs it on themselves, at night, unblessed, paying
+     * offerings and a blood price — an act of will, never weather.
      * The no-passive-spread invariant test asserts this enum never grows a
      * passive/aura/contact value.
      */
-    public enum GrantSource { SELECTION, TURNING, MOD_HOOK, ADMIN, MIGRATION, ACCIDENTAL_FEEDING, RELAPSE }
+    public enum GrantSource { SELECTION, TURNING, MOD_HOOK, ADMIN, MIGRATION, ACCIDENTAL_FEEDING, RELAPSE, RITUAL }
 
     /** What load-time migration does with a legacy standalone-VAMPIRE record. */
     public enum MigrationAction { NONE, TYLER_CURSED_TREANT, PROMPT_BASE_CHOICE }
@@ -243,6 +246,75 @@ public final class SubraceLogic {
         if (blessed || alreadyVampire || !survived) return false;
         double r = Math.max(0.0, Math.min(1.0, roll));
         return r < accidentalChance(baseChance, priorFeedingsInWindow, accumulationStep);
+    }
+
+    // ------------------------------------------- door 4: the self-rite
+
+    /**
+     * DOOR 4 — THE RITE OF THE FIRST NIGHT (Tyler 2026-11-28): a
+     * non-vampire turns THEMSELVES by dark ritual. The eligibility
+     * decision, in check order: the already-turned have nothing to seek;
+     * a live Faith BLESSING stops the sickness taking root at all, so it
+     * bars the rite exactly as it bars Door 3 (the blessing must lapse
+     * first); the rite belongs to the night window; and the offerings
+     * must be in hand. Nothing is consumed unless the result is ELIGIBLE.
+     */
+    public enum RitualEligibility { ELIGIBLE, ALREADY_VAMPIRE, BLESSED, NOT_NIGHT, MISSING_OFFERINGS }
+
+    public static RitualEligibility ritualEligibility(boolean alreadyVampire, boolean blessed,
+                                                      boolean night, boolean offeringsPresent) {
+        if (alreadyVampire) return RitualEligibility.ALREADY_VAMPIRE;
+        if (blessed) return RitualEligibility.BLESSED;
+        if (!night) return RitualEligibility.NOT_NIGHT;
+        if (!offeringsPresent) return RitualEligibility.MISSING_OFFERINGS;
+        return RitualEligibility.ELIGIBLE;
+    }
+
+    /** The ritual night window over world time (default 13000-23000, the vanilla night). */
+    public static boolean ritualNight(long worldTime, long nightStart, long nightEnd) {
+        long start = Math.max(0L, nightStart);
+        long end = Math.max(start, nightEnd);
+        return worldTime >= start && worldTime <= end;
+    }
+
+    /** True when every required offering (material name -> count) is carried in at least the required count. */
+    public static boolean offeringsPresent(java.util.Map<String, Integer> carried,
+                                           java.util.Map<String, Integer> required) {
+        if (required == null || required.isEmpty()) return true;
+        if (carried == null) return false;
+        for (var e : required.entrySet()) {
+            if (e.getValue() == null || e.getValue() <= 0) continue;
+            Integer have = carried.get(norm(e.getKey()));
+            if (have == null || have < e.getValue()) return false;
+        }
+        return true;
+    }
+
+    /** Shortfall per required offering (material name -> still needed); empty when the offerings are complete. */
+    public static java.util.Map<String, Integer> offeringsMissing(java.util.Map<String, Integer> carried,
+                                                                  java.util.Map<String, Integer> required) {
+        java.util.Map<String, Integer> missing = new java.util.LinkedHashMap<>();
+        if (required == null) return missing;
+        for (var e : required.entrySet()) {
+            if (e.getValue() == null || e.getValue() <= 0) continue;
+            int have = carried == null ? 0 : carried.getOrDefault(norm(e.getKey()), 0);
+            if (have < e.getValue()) missing.put(norm(e.getKey()), e.getValue() - have);
+        }
+        return missing;
+    }
+
+    /**
+     * The lineage marker a grant source writes: a RITUAL grant records the
+     * seeker as their own sire with the ritual marker set — the record
+     * tells the truth that no one turned them; they turned themselves.
+     */
+    public static boolean ritualLineage(GrantSource source) {
+        return source == GrantSource.RITUAL;
+    }
+
+    /** The Door 3 lineage marker: only an ACCIDENTAL_FEEDING grant writes it. */
+    public static boolean accidentalLineage(GrantSource source) {
+        return source == GrantSource.ACCIDENTAL_FEEDING;
     }
 
     // ------------------------------------------------- staged onset

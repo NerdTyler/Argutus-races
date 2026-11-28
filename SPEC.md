@@ -329,6 +329,54 @@ and feedings after the lapse roll at full risk. The strategic
 shape, in one line: the blessing is the civilized defense —
 settlements with temples protect their people, and the
 unblessed take their chances.
+DOOR 4 — THE RITE OF THE FIRST NIGHT (Tyler 2026-11-28:
+"Add a dark ritual of some kind to make non-vamps into
+vamps — so they can change themselves"). A non-vampire may
+turn THEMSELVES by dark ritual: no sire, no bite, no one's
+permission — an act of the seeker's own will, and therefore
+NOT a spread vector (the no-passive-spread law is untouched:
+the rite is deliberate, gated, and paid for). ENTRY: /race
+ritual (disclosure + requirements + live status) with an
+explicit confirm step (/race ritual confirm), and the race
+hub GUI carries the same flow (hub entry -> ritual menu ->
+PERFORM THE RITE), Interface Law parity. The disclosure
+precedes confirmation and states the standing turning
+consequences: Summon Thrall takes the signature slot, the
+sun/feeding rules apply, and the only cure is the Faith
+rite (provisional until pilgrimage-confirmed). CONDITIONS,
+all checked at confirm — a failed rite consumes NOTHING and
+may be retried the same night: (a) the seeker does NOT
+already carry the Vampire subrace; (b) it is NIGHT in the
+seeker's world (config window `subrace.ritual.night-start`
+/ `night-end`, default the vanilla night 13000-23000);
+(c) the seeker is NOT blessed — the Faith blessing that
+stops the sickness taking root bars the rite exactly as it
+bars Door 3, and must lapse first; (d) the seeker carries
+the offerings (config `subrace.ritual.offerings`, default
+16x rotten flesh, 4x fermented spider eye, 1x ghast tear).
+ON SUCCESS: the offerings are consumed and the seeker pays
+the BLOOD PRICE — health falls to config
+`subrace.ritual.health-after` (default 2 HP, one heart) and
+hunger empties (`subrace.ritual.hunger-after`, default 0).
+Theater: a lightning-strike effect at the seeker (visual
+only), portal/ash particles, a title line, an in-server
+chat announcement that they have performed the Rite of the
+First Night, and an Annals entry (type RITUAL). THE TURNING
+ITSELF flows through the same one grant door as every other
+grant, source RITUAL: the Vampire overlay applies over the
+untouched base race, bespoke variants resolve as for any
+turning (Treant -> CURSED TREANT, Demon -> BLOOD DEMON),
+the signature slot switches to Summon Thrall, and SIRE
+LINEAGE records the seeker as their OWN sire with the
+**RITUAL** marker — distinct from deliberate lineage and
+from the Door 3 ACCIDENTAL marker; a self-sire link never
+counts as progeny. NO COOLDOWN: success makes the seeker a
+vampire, and condition (a) bars any repeat. DOWNSTREAM, a
+ritual-turned vampire is a vampire, full stop: cure,
+confirmation pilgrimage, the R49 relapse ladder, blessing
+and ethnostate rules all treat them identically to any
+other vampire — no special-casing beyond the lineage
+marker. (Built Races 1.4.4.)
 CURE — REVERSIBLE IS LAW (Tyler: "allow for vampirism to be
 reversed somehow"). ASYMMETRY: the base RACE pick stays
 permanent under the standing rule; only the subrace OVERLAY is

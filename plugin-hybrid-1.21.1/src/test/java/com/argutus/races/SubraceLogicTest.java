@@ -211,10 +211,12 @@ class SubraceLogicTest {
     @Test
     void noPassiveSpreadGrantPathExists() {
         var values = SubraceLogic.GrantSource.values();
-        // 7 doors: the original five + ACCIDENTAL_FEEDING (Door 3) +
+        // 8 doors: the original five + ACCIDENTAL_FEEDING (Door 3) +
         // RELAPSE (1.4.1, \u00a7F13.7 stage 4 \u2014 a restore of a lifted subrace,
-        // fired by Faith's clock through the grant door, NOT passive spread).
-        assertEquals(7, values.length);
+        // fired by Faith's clock through the grant door, NOT passive spread) +
+        // RITUAL (Door 4, 1.4.4 \u2014 a deliberate SELF-turning by rite, an act
+        // of the seeker's own will, NOT passive spread).
+        assertEquals(8, values.length);
         for (var v : values) {
             String n = v.name();
             assertFalse(n.contains("PASSIVE") || n.contains("AURA") || n.contains("CONTACT")
@@ -224,6 +226,72 @@ class SubraceLogicTest {
         assertNotNull(SubraceLogic.GrantSource.valueOf("TURNING"));
         assertNotNull(SubraceLogic.GrantSource.valueOf("MOD_HOOK"));
         assertNotNull(SubraceLogic.GrantSource.valueOf("RELAPSE"));
+        assertNotNull(SubraceLogic.GrantSource.valueOf("RITUAL"));
+    }
+
+    // ------------------------------------------------ door 4: the rite
+
+    @Test
+    void ritualEligibilityMatrix() {
+        // The one clear path: mortal, unblessed, night, offerings in hand.
+        assertEquals(SubraceLogic.RitualEligibility.ELIGIBLE,
+                SubraceLogic.ritualEligibility(false, false, true, true));
+        // Already turned: nothing to seek (checked first, blocks repeats).
+        assertEquals(SubraceLogic.RitualEligibility.ALREADY_VAMPIRE,
+                SubraceLogic.ritualEligibility(true, false, true, true));
+        assertEquals(SubraceLogic.RitualEligibility.ALREADY_VAMPIRE,
+                SubraceLogic.ritualEligibility(true, true, false, false));
+        // The blessing bars the rite exactly as it bars Door 3.
+        assertEquals(SubraceLogic.RitualEligibility.BLESSED,
+                SubraceLogic.ritualEligibility(false, true, true, true));
+        // Daylight bars it even with everything else in hand.
+        assertEquals(SubraceLogic.RitualEligibility.NOT_NIGHT,
+                SubraceLogic.ritualEligibility(false, false, false, true));
+        // Missing offerings bar it last.
+        assertEquals(SubraceLogic.RitualEligibility.MISSING_OFFERINGS,
+                SubraceLogic.ritualEligibility(false, false, true, false));
+    }
+
+    @Test
+    void ritualNightWindow() {
+        // Default window: vanilla night, 13000-23000 inclusive.
+        assertFalse(SubraceLogic.ritualNight(12000, 13000, 23000));
+        assertTrue(SubraceLogic.ritualNight(13000, 13000, 23000));
+        assertTrue(SubraceLogic.ritualNight(18000, 13000, 23000));
+        assertTrue(SubraceLogic.ritualNight(23000, 13000, 23000));
+        assertFalse(SubraceLogic.ritualNight(23500, 13000, 23000));
+        assertFalse(SubraceLogic.ritualNight(0, 13000, 23000));
+    }
+
+    @Test
+    void ritualOfferingsPresentAndMissing() {
+        var required = java.util.Map.of("ROTTEN_FLESH", 16, "FERMENTED_SPIDER_EYE", 4, "GHAST_TEAR", 1);
+        var full = java.util.Map.of("ROTTEN_FLESH", 20, "FERMENTED_SPIDER_EYE", 4, "GHAST_TEAR", 1);
+        assertTrue(SubraceLogic.offeringsPresent(full, required));
+        assertTrue(SubraceLogic.offeringsMissing(full, required).isEmpty());
+        // Short on flesh, missing the tear entirely: both shortfalls named.
+        var short_ = java.util.Map.of("ROTTEN_FLESH", 10, "FERMENTED_SPIDER_EYE", 4);
+        assertFalse(SubraceLogic.offeringsPresent(short_, required));
+        var missing = SubraceLogic.offeringsMissing(short_, required);
+        assertEquals(6, missing.get("ROTTEN_FLESH"));
+        assertEquals(1, missing.get("GHAST_TEAR"));
+        assertFalse(missing.containsKey("FERMENTED_SPIDER_EYE"));
+        // Carrying nothing at all fails; an empty requirement list never does.
+        assertFalse(SubraceLogic.offeringsPresent(java.util.Map.of(), required));
+        assertTrue(SubraceLogic.offeringsPresent(java.util.Map.of(), java.util.Map.of()));
+    }
+
+    @Test
+    void ritualLineageMarkerSelection() {
+        // Only a RITUAL grant writes the ritual (self-sire) marker...
+        assertTrue(SubraceLogic.ritualLineage(SubraceLogic.GrantSource.RITUAL));
+        for (var s : SubraceLogic.GrantSource.values()) {
+            if (s != SubraceLogic.GrantSource.RITUAL) assertFalse(SubraceLogic.ritualLineage(s), s.name());
+        }
+        // ...and only an ACCIDENTAL_FEEDING grant writes the accidental one.
+        assertTrue(SubraceLogic.accidentalLineage(SubraceLogic.GrantSource.ACCIDENTAL_FEEDING));
+        assertFalse(SubraceLogic.accidentalLineage(SubraceLogic.GrantSource.RITUAL));
+        assertFalse(SubraceLogic.accidentalLineage(SubraceLogic.GrantSource.TURNING));
     }
 
     // ------------------------------------------------ door 3: the accident
