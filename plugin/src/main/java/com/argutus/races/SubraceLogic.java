@@ -22,7 +22,7 @@ public final class SubraceLogic {
      * The no-passive-spread invariant test asserts this enum never grows a
      * passive/aura/contact value.
      */
-    public enum GrantSource { SELECTION, TURNING, MOD_HOOK, ADMIN, MIGRATION, ACCIDENTAL_FEEDING }
+    public enum GrantSource { SELECTION, TURNING, MOD_HOOK, ADMIN, MIGRATION, ACCIDENTAL_FEEDING, RELAPSE }
 
     /** What load-time migration does with a legacy standalone-VAMPIRE record. */
     public enum MigrationAction { NONE, TYLER_CURSED_TREANT, PROMPT_BASE_CHOICE }
@@ -237,6 +237,49 @@ public final class SubraceLogic {
     public static boolean freshInfection(long onsetStartMillis, long nowMillis, int stages, long stageMillis) {
         return onsetStartMillis > 0 && !onsetComplete(onsetStartMillis, nowMillis, stages, stageMillis);
     }
+
+    // ------------------------------------------- relapse restore (Races 1.4.1)
+
+    /** What restoreVampire may do: relapse only restores what a cure provisionally lifted. */
+    public enum RestoreDecision { RESTORE, ALREADY_VAMPIRE, NO_HISTORY }
+
+    /**
+     * The restore decision (FAITH-SPEC \u00a7F13.7 stage 4, R49). Already a vampire:
+     * idempotent no-op success. A cured vampire (vampire history on record):
+     * restore through the grant door. No vampire history at all: refuse
+     * cleanly \u2014 relapse is not a turning door for the never-turned.
+     */
+    public static RestoreDecision restoreDecision(boolean alreadyVampire, boolean hasVampireHistory) {
+        if (alreadyVampire) return RestoreDecision.ALREADY_VAMPIRE;
+        return hasVampireHistory ? RestoreDecision.RESTORE : RestoreDecision.NO_HISTORY;
+    }
+
+    /** Relapse stages are Faith-owned numbers; Races only clamps what it reads. */
+    public static int clampRelapseStage(int stage) {
+        return Math.max(0, Math.min(4, stage));
+    }
+
+    public static String relapseStageName(int stage) {
+        return switch (clampRelapseStage(stage)) {
+            case 1 -> "THE STIRRING";
+            case 2 -> "THE THIRST";
+            case 3 -> "THE SHADOW";
+            case 4 -> "FULL RELAPSE";
+            default -> "NONE";
+        };
+    }
+
+    /** Stage 1 THE STIRRING: the night package (night senses / night strength-speed) creeps back. */
+    public static boolean relapseNightPackage(int stage) { return clampRelapseStage(stage) >= 1; }
+
+    /** Stage 2 THE THIRST: feeding returns (the bite feeds again; ordinary food fades). */
+    public static boolean relapseFeeding(int stage) { return clampRelapseStage(stage) >= 2; }
+
+    /** Stage 3 THE SHADOW: the sun axis returns (sunlight harms, shade shelters). */
+    public static boolean relapseSunAxis(int stage) { return clampRelapseStage(stage) >= 3; }
+
+    /** Stage 3 THE SHADOW: sleep/phantom rules re-attach (vampires do not sleep). */
+    public static boolean relapseSleepPhantom(int stage) { return clampRelapseStage(stage) >= 3; }
 
     // ------------------------------------------------------------- migration
 

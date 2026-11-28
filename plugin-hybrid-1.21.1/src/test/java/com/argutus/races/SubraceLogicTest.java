@@ -156,9 +156,10 @@ class SubraceLogicTest {
     @Test
     void noPassiveSpreadGrantPathExists() {
         var values = SubraceLogic.GrantSource.values();
-        // 6 doors: the original five + ACCIDENTAL_FEEDING (Door 3). The
-        // accident is feeding-triggered, NOT passive/aura/contact spread.
-        assertEquals(6, values.length);
+        // 7 doors: the original five + ACCIDENTAL_FEEDING (Door 3) +
+        // RELAPSE (1.4.1, \u00a7F13.7 stage 4 \u2014 a restore of a lifted subrace,
+        // fired by Faith's clock through the grant door, NOT passive spread).
+        assertEquals(7, values.length);
         for (var v : values) {
             String n = v.name();
             assertFalse(n.contains("PASSIVE") || n.contains("AURA") || n.contains("CONTACT")
@@ -167,6 +168,7 @@ class SubraceLogicTest {
         assertNotNull(SubraceLogic.GrantSource.valueOf("SELECTION"));
         assertNotNull(SubraceLogic.GrantSource.valueOf("TURNING"));
         assertNotNull(SubraceLogic.GrantSource.valueOf("MOD_HOOK"));
+        assertNotNull(SubraceLogic.GrantSource.valueOf("RELAPSE"));
     }
 
     // ------------------------------------------------ door 3: the accident
@@ -247,5 +249,78 @@ class SubraceLogicTest {
         // persisted as lineage.<uuid>.accidental); the grant source is its own door.
         assertNotNull(SubraceLogic.GrantSource.valueOf("ACCIDENTAL_FEEDING"));
         assertNotEquals(SubraceLogic.GrantSource.TURNING, SubraceLogic.GrantSource.ACCIDENTAL_FEEDING);
+    }
+
+    // ------------------------------------------- relapse restore (1.4.1, \u00a7F13.7)
+
+    @Test
+    void restoreDecisionIdempotentForCurrentVampire() {
+        // Already a vampire: no-op success, with or without a recorded history.
+        assertEquals(SubraceLogic.RestoreDecision.ALREADY_VAMPIRE,
+                SubraceLogic.restoreDecision(true, true));
+        assertEquals(SubraceLogic.RestoreDecision.ALREADY_VAMPIRE,
+                SubraceLogic.restoreDecision(true, false));
+    }
+
+    @Test
+    void restoreDecisionRefusesNoHistory() {
+        // Never turned/cured: relapse is not a turning door \u2014 refuse cleanly.
+        assertEquals(SubraceLogic.RestoreDecision.NO_HISTORY,
+                SubraceLogic.restoreDecision(false, false));
+    }
+
+    @Test
+    void restoreDecisionRestoresCuredHistory() {
+        assertEquals(SubraceLogic.RestoreDecision.RESTORE,
+                SubraceLogic.restoreDecision(false, true));
+        assertNotNull(SubraceLogic.GrantSource.valueOf("RELAPSE"));
+    }
+
+    @Test
+    void restoreReappliesBespokeVariants() {
+        // The variant is a pure function of (base, subrace): restoring the
+        // VAMPIRE subrace re-applies Cursed Treant / Blood Demon exactly,
+        // and standard pairs stay standard overlays (\u00a7F13.7 stage-4 text).
+        assertEquals("CURSED_TREANT", SubraceLogic.bespokeVariant("TREANT", "VAMPIRE"));
+        assertEquals("BLOOD_DEMON", SubraceLogic.bespokeVariant("DEMON", "VAMPIRE"));
+        assertEquals("Cursed Treant", SubraceLogic.displayName("Treant", "Vampire",
+                SubraceLogic.bespokeVariant("TREANT", "VAMPIRE")));
+        assertEquals("Blood Demon", SubraceLogic.displayName("Demon", "Vampire",
+                SubraceLogic.bespokeVariant("DEMON", "VAMPIRE")));
+        assertNull(SubraceLogic.bespokeVariant("DWARF", "VAMPIRE"));
+        assertEquals("VAMPIRE", SubraceLogic.effectiveRaceId("TREANT", "VAMPIRE"));
+    }
+
+    @Test
+    void relapseStageTraitMappingIsProgressive() {
+        // Stage 0: nothing. Stage 1 THE STIRRING: night package only.
+        for (var fn : new java.util.function.IntPredicate[]{
+                SubraceLogic::relapseNightPackage, SubraceLogic::relapseFeeding,
+                SubraceLogic::relapseSunAxis, SubraceLogic::relapseSleepPhantom}) {
+            assertFalse(fn.test(0));
+        }
+        assertTrue(SubraceLogic.relapseNightPackage(1));
+        assertFalse(SubraceLogic.relapseFeeding(1));
+        assertFalse(SubraceLogic.relapseSunAxis(1));
+        assertFalse(SubraceLogic.relapseSleepPhantom(1));
+        // Stage 2 THE THIRST: + feeding.
+        assertTrue(SubraceLogic.relapseNightPackage(2));
+        assertTrue(SubraceLogic.relapseFeeding(2));
+        assertFalse(SubraceLogic.relapseSunAxis(2));
+        assertFalse(SubraceLogic.relapseSleepPhantom(2));
+        // Stage 3 THE SHADOW: + sun axis + sleep/phantom. Stage 4: all (full).
+        for (int s : new int[]{3, 4}) {
+            assertTrue(SubraceLogic.relapseNightPackage(s));
+            assertTrue(SubraceLogic.relapseFeeding(s));
+            assertTrue(SubraceLogic.relapseSunAxis(s));
+            assertTrue(SubraceLogic.relapseSleepPhantom(s));
+        }
+        // Clamping + names.
+        assertEquals(0, SubraceLogic.clampRelapseStage(-2));
+        assertEquals(4, SubraceLogic.clampRelapseStage(99));
+        assertEquals("THE STIRRING", SubraceLogic.relapseStageName(1));
+        assertEquals("THE THIRST", SubraceLogic.relapseStageName(2));
+        assertEquals("THE SHADOW", SubraceLogic.relapseStageName(3));
+        assertEquals("FULL RELAPSE", SubraceLogic.relapseStageName(4));
     }
 }

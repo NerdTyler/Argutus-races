@@ -91,6 +91,10 @@ public class RaceListener implements Listener {
         Bukkit.getScheduler().runTaskLater(plugin, () -> {
             if (player.isOnline()) manager().completeDueTurnings();
         }, 5L);
+        // RELAPSE POLL at login (1.4.1): same Faith stage read the engine tick runs.
+        Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            if (player.isOnline()) plugin.getEngine().pollRelapse(player);
+        }, 6L);
         if (!manager().hasRace(player)) {
             Bukkit.getScheduler().runTaskLater(plugin, () -> {
                 if (player.isOnline() && !manager().hasRace(player)) {
@@ -178,7 +182,7 @@ public class RaceListener implements Listener {
                 player.setFoodLevel(Math.max(0, oldLevel - whole));
                 manager().setDrainDebt(player.getUniqueId(), debt - whole);
             }
-        } else if (newLevel > oldLevel && manager().isVampire(player)) {
+        } else if (newLevel > oldLevel && (manager().isVampire(player) || manager().relapseFeeding(player.getUniqueId()))) {
             if (manager().isCursedTreant(player.getUniqueId())) {
                 // CURSED TREANT sheet: food is NOTHING — it isn't an animal
                 // anymore. Only eating is zeroed; blood (the bite sets the
@@ -207,7 +211,7 @@ public class RaceListener implements Listener {
         }
         // Any vampire (subrace or legacy base): no drain at night, and none
         // in the Nether (the night package reads always-on there).
-        if (manager().isVampire(player)) {
+        if (manager().isVampire(player) || manager().relapseNightPackage(player.getUniqueId())) {
             if (player.getWorld().getEnvironment() == org.bukkit.World.Environment.NETHER) return 0.0;
             return WorldState.isNight(player, plugin) ? 0.0 : 1.0;
         }
@@ -228,7 +232,9 @@ public class RaceListener implements Listener {
     public void onBed(PlayerBedEnterEvent event) {
         // The sleep axis belongs to the subrace (conflict table): ANY vampire
         // cannot sleep, whatever their base race.
-        if (manager().isVampire(event.getPlayer())) {
+        // Stage 3 THE SHADOW re-attaches this axis in relapse: no sleep,
+        // so phantom eligibility (insomnia) returns with it.
+        if (manager().isVampire(event.getPlayer()) || manager().relapseSleepPhantom(event.getPlayer().getUniqueId())) {
             event.setCancelled(true);
             event.getPlayer().sendActionBar(Component.text("Vampires do not sleep.", NamedTextColor.DARK_RED));
         }
@@ -349,7 +355,7 @@ public class RaceListener implements Listener {
         if (melee) {
             // Lifesteal belongs to the vampire package (feeding axis): any
             // vampire, whatever the host race. Applied on final damage.
-            if (manager().isVampire(attacker)) {
+            if (manager().isVampire(attacker) || manager().relapseFeeding(attacker.getUniqueId())) {
                 double heal = event.getFinalDamage() * cfg.getDouble("vampire.lifesteal-fraction", 0.20);
                 if (heal > 0) {
                     var max = attacker.getAttribute(org.bukkit.attribute.Attribute.GENERIC_MAX_HEALTH);
@@ -413,7 +419,8 @@ public class RaceListener implements Listener {
         if (event.getHand() != EquipmentSlot.HAND) return;
         Player player = event.getPlayer();
         // Feeding is the subrace's axis: any vampire drinks, any host race.
-        if (!manager().isVampire(player)) return;
+        // Stage 2 THE THIRST (1.4.1): feeding returns in relapse, before the subrace does.
+        if (!manager().isVampire(player) && !manager().relapseFeeding(player.getUniqueId())) return;
         if (player.isSneaking()) return; // sneak + right-click is spell casting
         if (player.getGameMode() == GameMode.CREATIVE || player.getGameMode() == GameMode.SPECTATOR) return;
         if (player.getInventory().getItemInMainHand().getType() != Material.AIR) return;
@@ -471,7 +478,9 @@ public class RaceListener implements Listener {
         // victim. Rolled BEFORE the exposure is recorded (prior count is
         // the accumulation input); the feeding itself is recorded either
         // way — blessed or not, turned or not, it was suffered.
-        maybeAccidentalTurning(player, target);
+        // A relapsing (not yet restored) feeder cannot transmit: Door 3
+        // belongs to full vampires only.
+        if (manager().isVampire(player)) maybeAccidentalTurning(player, target);
 
         feedCooldowns.put(player.getUniqueId(), now);
         player.setFoodLevel(Math.min(20, player.getFoodLevel() + gain));

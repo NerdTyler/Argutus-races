@@ -73,6 +73,8 @@ public class RaceManager {
     private final Map<UUID, OnsetState> citizenOnsets = new HashMap<>();     // citizens, persisted
     private final Map<UUID, java.util.List<Long>> citizenExposures = new HashMap<>();
     private final Map<UUID, LineageEntry> lineage = new HashMap<>();
+    private final Set<UUID> vampireHistory = new HashSet<>();   // ever carried VAMPIRE (persisted)
+    private final Map<UUID, Integer> relapseStages = new HashMap<>(); // runtime cache of Faith's stage
     private final Set<UUID> pendingBaseChoice = new HashSet<>();
     private final Set<UUID> known = new HashSet<>();
 
@@ -119,6 +121,8 @@ public class RaceManager {
         citizenOnsets.clear();
         citizenExposures.clear();
         lineage.clear();
+        vampireHistory.clear();
+        relapseStages.clear();
         pendingBaseChoice.clear();
         known.clear();
         if (!dataFile.exists()) {
@@ -137,8 +141,10 @@ public class RaceManager {
                     kits.put(uuid, data.getBoolean(base + "kit", false));
                     Subrace sub = Subrace.fromName(data.getString(base + "subrace"));
                     if (sub != null) subraces.put(uuid, sub);
+                    if (data.getBoolean(base + "vampire-history", false)) vampireHistory.add(uuid);
+                    if (sub == Subrace.VAMPIRE) vampireHistory.add(uuid);
                     long since = data.getLong(base + "vampire-since", 0L);
-                    if (since > 0) vampireSince.put(uuid, since);
+                    if (since > 0) { vampireSince.put(uuid, since); vampireHistory.add(uuid); }
                     long ward = data.getLong(base + "ward-until", 0L);
                     if (ward > 0) wardExpiry.put(uuid, ward);
                     String sireRaw = data.getString(base + "turning-sire");
@@ -172,6 +178,7 @@ public class RaceManager {
                     UUID progeny = UUID.fromString(key);
                     String base = "lineage." + key + ".";
                     UUID sire = UUID.fromString(data.getString(base + "sire", ""));
+                    vampireHistory.add(progeny);
                     lineage.put(progeny, new LineageEntry(sire,
                             data.getLong(base + "when", 0L), data.getBoolean(base + "cured", false),
                             data.getBoolean(base + "accidental", false)));
@@ -214,6 +221,7 @@ public class RaceManager {
                     races.put(uuid, Race.TREANT);
                     subraces.put(uuid, Subrace.VAMPIRE);
                     vampireSince.putIfAbsent(uuid, System.currentTimeMillis());
+                    vampireHistory.add(uuid);
                     plugin.getLogger().info("Subrace migration: " + uuid
                             + " VAMPIRE -> TREANT + Vampire subrace (the Cursed Treant, settled).");
                     changed = true;
@@ -222,6 +230,7 @@ public class RaceManager {
                     races.remove(uuid);
                     subraces.put(uuid, Subrace.VAMPIRE);
                     vampireSince.putIfAbsent(uuid, System.currentTimeMillis());
+                    vampireHistory.add(uuid);
                     pendingBaseChoice.add(uuid);
                     plugin.getLogger().info("Subrace migration: " + uuid
                             + " keeps the Vampire subrace and owes a base-race choice at login.");
@@ -242,6 +251,7 @@ public class RaceManager {
             data.set(base + "kit", kits.getOrDefault(uuid, false));
             Subrace sub = subraces.get(uuid);
             data.set(base + "subrace", sub == null ? null : sub.name());
+            data.set(base + "vampire-history", vampireHistory.contains(uuid) ? true : null);
             data.set(base + "vampire-since", vampireSince.getOrDefault(uuid, 0L) > 0
                     ? vampireSince.get(uuid) : null);
             data.set(base + "ward-until", wardExpiry.getOrDefault(uuid, 0L) > 0
@@ -312,6 +322,7 @@ public class RaceManager {
         if (subrace != null) {
             boolean newlyCarried = subraces.get(uuid) != subrace;
             subraces.put(uuid, subrace);
+            if (subrace == Subrace.VAMPIRE) vampireHistory.add(uuid);
             if (newlyCarried) vampireSince.put(uuid, System.currentTimeMillis());
             if (subrace == Subrace.VAMPIRE) {
                 Bukkit.getPluginManager().callEvent(new SubraceGrantedEvent(
@@ -334,6 +345,7 @@ public class RaceManager {
         drainDebt.remove(player.getUniqueId());
         offers.remove(player.getUniqueId());
         staged.remove(player.getUniqueId());
+        relapseStages.remove(player.getUniqueId());
     }
 
     // --------------------------------------------------------------- subrace
@@ -442,6 +454,7 @@ public class RaceManager {
         known.add(uuid);
         subraces.put(uuid, subrace);
         if (subrace == Subrace.VAMPIRE) {
+            vampireHistory.add(uuid);
             vampireSince.put(uuid, System.currentTimeMillis());
             if (sire != null) {
                 lineage.put(uuid, new LineageEntry(sire, System.currentTimeMillis(), false, accidental));
@@ -494,6 +507,7 @@ public class RaceManager {
             return false;
         }
         subraces.remove(uuid);
+        relapseStages.remove(uuid);
         vampireSince.remove(uuid);
         wardExpiry.remove(uuid);
         sunSoftenUntil.remove(uuid);
@@ -509,6 +523,56 @@ public class RaceManager {
         }
         return true;
     }
+
+    // ------------------------------------------- relapse restore (1.4.1, \u00a7F13.7 R49)
+
+    /** Ever carried the VAMPIRE subrace (lineage counts: a sire-line record IS vampire history). */
+    public boolean hasVampireHistory(UUID uuid) {
+        return uuid != null && (vampireHistory.contains(uuid) || lineage.containsKey(uuid));
+    }
+
+    /**
+     * FULL RELAPSE restore \u2014 THE seam ArgutusFaith calls reflectively at
+     * \u00a7F13.7 stage 4 (exact signature: public boolean restoreVampire(UUID)).
+     * Restores the VAMPIRE subrace through the SAME one grant door as every
+     * other grant, source RELAPSE. Bespoke variants re-apply automatically:
+     * the variant is a pure function of (base race, subrace), so a cured
+     * TREANT reads CURSED_TREANT and a cured DEMON reads BLOOD_DEMON again
+     * the moment the subrace lands (variantOf / displayNameOf / the engine's
+     * variant sheets all key off it). Idempotent: already a vampire = no-op
+     * success. No vampire history (never turned/cured): refuses cleanly,
+     * returns false, no state change \u2014 relapse only restores what the cure
+     * provisionally lifted. The sire line is un-cured, never erased.
+     */
+    public boolean restoreVampire(UUID uuid) {
+        if (uuid == null) return false;
+        switch (SubraceLogic.restoreDecision(isVampire(uuid), hasVampireHistory(uuid))) {
+            case ALREADY_VAMPIRE -> { return true; }
+            case NO_HISTORY -> { return false; }
+            case RESTORE -> { }
+        }
+        if (!grantSubrace(uuid, Subrace.VAMPIRE, SubraceLogic.GrantSource.RELAPSE, null)) return false;
+        LineageEntry entry = lineage.get(uuid);
+        if (entry != null && entry.cured) { entry.cured = false; save(); }
+        relapseStages.remove(uuid);
+        return true;
+    }
+
+    /** Faith's current relapse stage for this player, as last polled (0 = none / not relapsing). */
+    public int relapseStageOf(UUID uuid) {
+        return relapseStages.getOrDefault(uuid, 0);
+    }
+
+    /** Engine poll entry: records Faith's stage read (clamped); stage <= 0 clears the cache. */
+    public void updateRelapseStage(UUID uuid, int stage) {
+        int s = SubraceLogic.clampRelapseStage(stage);
+        if (s <= 0) relapseStages.remove(uuid); else relapseStages.put(uuid, s);
+    }
+
+    public boolean relapseNightPackage(UUID uuid) { return SubraceLogic.relapseNightPackage(relapseStageOf(uuid)); }
+    public boolean relapseFeeding(UUID uuid) { return SubraceLogic.relapseFeeding(relapseStageOf(uuid)); }
+    public boolean relapseSunAxis(UUID uuid) { return SubraceLogic.relapseSunAxis(relapseStageOf(uuid)); }
+    public boolean relapseSleepPhantom(UUID uuid) { return SubraceLogic.relapseSleepPhantom(relapseStageOf(uuid)); }
 
     /** Failed cathedral rite: the sunlight axis softens for a time (never worse). */
     public void noteFailedCure(UUID uuid) {

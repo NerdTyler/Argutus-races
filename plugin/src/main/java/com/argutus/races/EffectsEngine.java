@@ -43,6 +43,10 @@ public class EffectsEngine implements Runnable {
         var cfg = plugin.getConfig();
         RaceManager manager = plugin.getRaceManager();
 
+        // RELAPSE POLL (1.4.1, \u00a7F13.7): Faith owns the clock/stage; read it
+        // on this existing tick for every online player. No new threads.
+        for (Player online : Bukkit.getOnlinePlayers()) pollRelapse(online);
+
         // Consented turnings whose period has run out take hold now.
         for (UUID turned : manager.completeDueTurnings()) {
             Player target = Bukkit.getPlayer(turned);
@@ -182,6 +186,14 @@ public class EffectsEngine implements Runnable {
                 }
             }
 
+            // ------------------------------------------ relapse stage traits
+            // A cured-unconfirmed player in relapse (Faith's stage, polled
+            // above) who does NOT yet carry the subrace: stages 1-3 apply
+            // progressively; stage 4 was already restored by pollRelapse.
+            if (!manager.isVampire(player) && race != Race.VAMPIRE) {
+                applyRelapseTraits(player, desired, manager);
+            }
+
             // ------------------------------------------ vampire subrace overlay
             // The package layers ON TOP of the host race (SPEC conflict table:
             // subrace wins sunlight, sleep, night senses, feeding). A legacy
@@ -198,6 +210,57 @@ public class EffectsEngine implements Runnable {
 
         manager.cleanupProvoked();
         plugin.getSpellManager().tickThralls();
+    }
+
+    /**
+     * RELAPSE POLL (1.4.1): reads Faith's stage for one player (login + tick
+     * callers), caches it on RaceManager, and at stage 4 performs the full
+     * restore through RaceManager.restoreVampire \u2014 the same call Faith
+     * itself makes; idempotent, so a double restore is a no-op success.
+     * An unreadable seam (-1) applies NOTHING (stage cache cleared).
+     */
+    public void pollRelapse(Player player) {
+        RaceManager manager = plugin.getRaceManager();
+        UUID uuid = player.getUniqueId();
+        if (manager.isVampire(uuid)) { manager.updateRelapseStage(uuid, 0); return; }
+        int stage = plugin.getFaithHook().relapseStageOf(uuid);
+        if (stage < 0) { manager.updateRelapseStage(uuid, 0); return; }
+        if (stage >= 4) {
+            if (manager.restoreVampire(uuid)) {
+                player.sendMessage(Component.text(
+                        "FULL RELAPSE \u2014 the vampirism has returned in full. Only a fresh faith cure starts over.",
+                        NamedTextColor.DARK_RED));
+                plugin.getAnnalsHook().record("RELAPSE_RESTORE",
+                        nameOf(uuid) + " fully relapsed: the Vampire subrace was restored (RELAPSE).");
+            }
+            manager.updateRelapseStage(uuid, 0);
+            return;
+        }
+        manager.updateRelapseStage(uuid, stage);
+    }
+
+    /**
+     * RELAPSE STAGE TRAITS (\u00a7F13.7 ladder, Races side): stage 1 THE STIRRING
+     * = the night package; stage 3 THE SHADOW adds the sun axis (sleep and
+     * phantom rules live in RaceListener's bed gate, keyed on the same
+     * stage cache; stage 2's feeding lives in the listener's feed/food
+     * gates). The Blood Demon sun sheet applies when the host race is
+     * DEMON \u2014 the variant the full restore will re-apply.
+     */
+    private void applyRelapseTraits(Player player, Map<PotionEffectType, Integer> desired, RaceManager manager) {
+        UUID uuid = player.getUniqueId();
+        if (manager.relapseNightPackage(uuid)) {
+            desired.put(PotionEffectType.NIGHT_VISION, 0);
+            boolean nether = player.getWorld().getEnvironment() == org.bukkit.World.Environment.NETHER;
+            if (nether || WorldState.isNight(player, plugin)) {
+                desired.put(PotionEffectType.STRENGTH, 0);
+                desired.put(PotionEffectType.SPEED, 0);
+            }
+        }
+        if (manager.relapseSunAxis(uuid)) {
+            if (manager.getRace(player) == Race.DEMON) handleBloodDemonSun(player);
+            else handleVampireSun(player);
+        }
     }
 
     private String nameOf(UUID uuid) {

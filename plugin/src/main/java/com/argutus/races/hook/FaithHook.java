@@ -1,5 +1,6 @@
 package com.argutus.races.hook;
 
+import com.argutus.races.SubraceLogic;
 import org.bukkit.Bukkit;
 import org.bukkit.plugin.Plugin;
 
@@ -28,6 +29,10 @@ public final class FaithHook {
     private Method isBlessedMethod;
     private Method blessingExpiryMethod;
     private boolean blessingSeamProbed;
+    private Method cureStateMethod;
+    private Method pilgrimStateMethod;
+    private Method stateRelapseStageMethod;
+    private boolean relapseSeamProbed;
 
     public FaithHook(Logger logger) {
         this.logger = logger;
@@ -151,6 +156,92 @@ public final class FaithHook {
             return v instanceof Number n ? n.longValue() : 0L;
         } catch (ReflectiveOperationException e) {
             return 0L;
+        }
+    }
+
+    // --------------------------------------------------- relapse seam (1.4.1)
+
+    /**
+     * THE RELAPSE SEAM (FAITH-SPEC \u00a7F13.7 R49). Faith owns the deadline clock,
+     * the stage ladder and the record; Races only READS the stage and applies
+     * stage traits. CONTRACT consumed (ArgutusFaith 1.2.0, exact):
+     *   ArgutusFaith#cureStateOf(UUID) -> String
+     *       (NONE | UNCONFIRMED | CONFIRMED | LAPSED | VAMPIRE_AGAIN)
+     *   ArgutusFaith#manager() -> FaithManager#pilgrimState(String)
+     *       with key "P:<uuid>" -> PilgrimState#relapseStage() -> int,
+     *       PilgrimState#cureState() -> String
+     * There is NO relapseStage getter on the ArgutusFaith plugin class in
+     * 1.2.0 \u2014 the stage lives only on the pilgrim record, reached through
+     * manager().pilgrimState(...), the same manager() chain tenetsOf uses.
+     * Unreadable seam = -1 (apply NOTHING) and a one-time warning, exactly
+     * the blessing seam's honest pattern.
+     */
+    private void probeRelapseSeam() {
+        if (relapseSeamProbed || !resolve()) return;
+        relapseSeamProbed = true;
+        try { cureStateMethod = faithPlugin.getClass().getMethod("cureStateOf", UUID.class); }
+        catch (NoSuchMethodException e) { cureStateMethod = null; }
+        if (managerMethod != null) {
+            try {
+                Object manager = managerMethod.invoke(faithPlugin);
+                if (manager != null) {
+                    pilgrimStateMethod = manager.getClass().getMethod("pilgrimState", String.class);
+                    Object probe = pilgrimStateMethod.invoke(manager, "P:00000000-0000-0000-0000-000000000000");
+                    // probe is null for an unknown person; resolve the stage
+                    // getter off PilgrimState's class name instead when null.
+                    Class<?> stateClass = probe != null ? probe.getClass()
+                            : Class.forName("com.argutus.faith.model.PilgrimState");
+                    stateRelapseStageMethod = stateClass.getMethod("relapseStage");
+                }
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                pilgrimStateMethod = null;
+                stateRelapseStageMethod = null;
+            }
+        }
+        if (cureStateMethod == null && stateRelapseStageMethod == null) {
+            logger.warning("ArgutusFaith relapse seam NOT FOUND (no cureStateOf(UUID) and no "
+                    + "manager().pilgrimState(String).relapseStage()) - relapse stage traits "
+                    + "apply nothing until the Faith exposure is readable.");
+        }
+    }
+
+    /** Faith's cure state for the player, or null when the seam is unreadable. */
+    public String cureStateOf(UUID subject) {
+        if (subject == null || !resolve()) return null;
+        probeRelapseSeam();
+        if (cureStateMethod == null) return null;
+        try {
+            Object v = cureStateMethod.invoke(faithPlugin, subject);
+            return v == null ? null : String.valueOf(v);
+        } catch (ReflectiveOperationException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Faith's current relapse stage (0..4) for the player, or -1 when the
+     * seam cannot be read (caller applies nothing). VAMPIRE_AGAIN reads 4
+     * even if the record's stage read fails; a non-UNCONFIRMED cure state
+     * reads 0.
+     */
+    public int relapseStageOf(UUID subject) {
+        if (subject == null || !resolve()) return -1;
+        probeRelapseSeam();
+        String cureState = cureStateOf(subject);
+        if ("VAMPIRE_AGAIN".equals(cureState)) return 4;
+        if (cureState != null && !"UNCONFIRMED".equals(cureState)) return 0;
+        if (pilgrimStateMethod == null || stateRelapseStageMethod == null || managerMethod == null) {
+            return cureState == null ? -1 : 0;
+        }
+        try {
+            Object manager = managerMethod.invoke(faithPlugin);
+            if (manager == null) return -1;
+            Object state = pilgrimStateMethod.invoke(manager, "P:" + subject);
+            if (state == null) return cureState == null ? -1 : 0;
+            Object v = stateRelapseStageMethod.invoke(state);
+            return v instanceof Number n ? SubraceLogic.clampRelapseStage(n.intValue()) : -1;
+        } catch (ReflectiveOperationException e) {
+            return -1;
         }
     }
 
