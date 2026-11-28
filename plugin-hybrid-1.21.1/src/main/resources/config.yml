@@ -15,6 +15,11 @@ attributes:
   treant-health: 2             # 20 -> 22
   elf-speed-multiplier: 0.10   # +10% movement speed
   dwarf-speed-multiplier: -0.08
+  # DESIGN DEFAULT (balance-audit E8): ceiling on the TOTAL movement-speed
+  # modifier ArgutusRaces itself applies via its attribute write. Binds
+  # only this plugin's write - the Factions homeland scalar (+0.05
+  # ADD_SCALAR) and vanilla potion Speed (+0.20) compose outside it.
+  movement-speed-cap: 0.10
   halfling-luck: 1.0
 
 xp:

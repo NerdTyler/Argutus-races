@@ -111,6 +111,61 @@ class SubraceLogicTest {
         assertFalse(SubraceLogic.wardWarnDue(expiry + 1, expiry, 30_000L));
     }
 
+
+    // --------------------------------- bespoke variant headline mechanics
+
+    @Test
+    void cursedTreantMoonlightFeedingTicks() {
+        // The zone gate: overworld + night + open sky (sky light 15) only.
+        assertTrue(SubraceLogic.moonlightFeeds(true, true, 15));
+        assertFalse(SubraceLogic.moonlightFeeds(true, true, 14));  // roofed / covered
+        assertFalse(SubraceLogic.moonlightFeeds(true, false, 15)); // day feeds nothing
+        assertFalse(SubraceLogic.moonlightFeeds(false, true, 15)); // Nether is not moonlight
+        // The tick math, mirrored from the treant parent: engine tick = 2s,
+        // rate = 8s per food point -> due exactly on the 4th tick.
+        int per = 8;
+        int accumulated = 0;
+        for (int tick = 1; tick <= 3; tick++) {
+            accumulated += 2;
+            assertFalse(SubraceLogic.feedingTickDue(accumulated, per), "tick " + tick);
+        }
+        accumulated += 2;
+        assertTrue(SubraceLogic.feedingTickDue(accumulated, per));
+    }
+
+    @Test
+    void graveBloomFeedsFungiAndNetherWartNeverLivingCrops() {
+        // The curse's garden: fungi / mushrooms / nether wart thrive.
+        assertTrue(SubraceLogic.graveBloomThrives("NETHER_WART"));
+        assertTrue(SubraceLogic.graveBloomThrives("BROWN_MUSHROOM"));
+        assertTrue(SubraceLogic.graveBloomThrives("RED_MUSHROOM"));
+        assertTrue(SubraceLogic.graveBloomThrives("CRIMSON_FUNGUS"));
+        assertTrue(SubraceLogic.graveBloomThrives("WARPED_FUNGUS"));
+        // Only nether wart is ageable and advances.
+        assertTrue(SubraceLogic.graveBloomAdvances("NETHER_WART"));
+        assertFalse(SubraceLogic.graveBloomAdvances("CRIMSON_FUNGUS"));
+        // LIVING crops get NO bonus — the sheet's hard rule.
+        for (String crop : new String[]{"WHEAT", "CARROTS", "POTATOES", "BEETROOTS",
+                "MELON_STEM", "PUMPKIN_STEM", "SWEET_BERRY_BUSH", "COCOA"}) {
+            assertFalse(SubraceLogic.graveBloomThrives(crop), crop);
+            assertFalse(SubraceLogic.graveBloomAdvances(crop), crop);
+        }
+        assertFalse(SubraceLogic.graveBloomThrives(null));
+    }
+
+    @Test
+    void bloodDemonWardRefreshesOnEveryDrink() {
+        // Each successful drink grants a FRESH ward window from the drink,
+        // not an extension of the old one (sheet: "grants or refreshes").
+        long first = SubraceLogic.wardExpiry(1_000_000L, 5);
+        long secondDrink = first - 60_000L; // drank again a minute early
+        long refreshed = SubraceLogic.wardExpiry(secondDrink, 5);
+        assertEquals(secondDrink + 300_000L, refreshed);
+        assertTrue(refreshed > first);
+        assertTrue(SubraceLogic.wardActive(secondDrink, refreshed));
+        assertFalse(SubraceLogic.wardActive(refreshed, refreshed)); // expiry is exact
+    }
+
     // ----------------------------------------------------- citizen turning
 
     @Test

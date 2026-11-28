@@ -7,6 +7,30 @@ later, does not block the build. Race tag shows in chat + tab list. Effects engi
 ticks every 2s for conditional effects. ALL numbers live in config.yml (tuning
 needs no recompile).
 
+## MOVEMENT-SPEED CAP — DESIGN DEFAULT (balance-audit E8, Races 1.4.2)
+
+Movement speed composes across three systems with three different
+operations and no spec ever named a cap (audit E8): the Races race
+attribute (Elf +0.10 / Dwarf -0.08, MULTIPLY_SCALAR_1), the Factions
+homeland synergy (Elf in own land +0.05, ADD_SCALAR), and vanilla
+potion Speed (+0.20 per level, MULTIPLY_SCALAR_1-class) — worst case
+(1 + 0.05) x (1 + 0.10 + 0.20) = x1.365. DESIGN DEFAULT: ArgutusRaces
+caps the total movement-speed modifier IT applies through its own
+attribute write at `attributes.movement-speed-cap` (default +0.10 —
+exactly the Elf's current term, so no current race changes). The cap
+is a one-sided ceiling enforced in RaceManager.applyAttributes via
+SpeedCap.clampRacesSpeedModifier: any present or future Races-driven
+attribute speed term summed into that write can never push Races' own
+contribution past the ceiling. COMPOSITION LIMIT, stated honestly:
+the cap binds ONLY Races' attribute write. The Factions homeland
+scalar is another plugin's attribute write, and potion Speed —
+including the Speed I this plugin grants as a potion effect (vampire
+night package, Merfolk rain) — is composed by vanilla as a potion
+modifier, not an attribute write; neither is reachable from
+applyAttributes. Today's worst-case total therefore remains x1.365;
+what the cap guarantees is that Races' attribute share of any future
+stack can never exceed +10%.
+
 ## Human
 + 25% XP from all sources
 + Hunger drains 20% slower
@@ -388,9 +412,10 @@ BOTH servers' players.yml (verified 2026-11-27 against the
 live stores); the migration rewrites it to TREANT + VAMPIRE
 subrace. The races store is shared/combined — one migration
 covers both servers. Do not re-ask his base race, ever. The
-Cursed Treant TRAIT runtime still waits on Tyler's approval
-of the drafted sheet below; the identity migration is settled
-regardless. (b) EVERY OTHER standalone-Vampire player gets
+identity migration is settled regardless. (The sheet below
+was APPROVED by Tyler 2026-11-27 18:05 and its trait runtime
+shipped in the subrace release the same evening — see the
+BESPOKE VARIANTS section.) (b) EVERY OTHER standalone-Vampire player gets
 the one-time base-race CHOICE PROMPT at first login after
 migration (the designed default path). STORE CHECK
 2026-11-27: Tyler's is the ONLY standalone-Vampire record on
@@ -486,13 +511,18 @@ whose parent mechanics DIRECTLY contradict don't stack — they're
 designed as a third thing descended from both. Entries: TREANT
 x VAMPIRE = the CURSED TREANT (Tyler 2026-11-27) and DEMON x
 VAMPIRE = the BLOOD DEMON (Tyler 2026-11-27 17:55: "Blood
-demon"). Until a variant's sheet is APPROVED by Tyler, that
-combination is BLOCKED at selection and at turning with an
-honest in-GUI note ("This combination takes a cursed form that
-is still being designed"). The other combinations ship without
-them — the subrace release is not held hostage to one sheet.
+demon"). APPROVAL RECORD (2026-11-27 18:05): Tyler approved
+BOTH sheets; the approval gate is LIFTED and both variants'
+full trait runtimes shipped in the subrace release that
+evening (EffectsEngine / RaceListener / RaceManager, both
+build variants). Neither combination is blocked at selection
+or at turning. The "DRAFT / APPROVAL-GATED" wording that
+survived in this section until the 1.4.2 audit-fix pass was
+stale documentation, not a code gate — the balance audit's
+D3-c finding ("no runtime exists") was written against that
+stale text and is CLOSED by this record.
 
-### CURSED TREANT — DRAFT SHEET (APPROVAL-GATED: no runtime until Tyler approves)
+### CURSED TREANT — SHEET (APPROVED Tyler 2026-11-27 18:05; runtime shipped in the subrace release)
 
 WHY IT EXISTS: a normal treant's core is photosynthesis —
 sunlight FEEDS it; the vampire package's core is sun damage. No
@@ -559,7 +589,7 @@ burns longer; axes deal +25% damage to it. The counters are
 the sheet's honesty: the night tree still fears the axe and
 the torch, exactly like its un-cursed parent.
 
-### BLOOD DEMON — DRAFT SHEET (APPROVAL-GATED: no runtime until Tyler approves)
+### BLOOD DEMON — SHEET (APPROVED Tyler 2026-11-27 18:05; runtime shipped in the subrace release)
 
 WHY IT EXISTS: two of the Demon's core facts collide with the
 vampire package's core survival rule. The package names WATER
@@ -672,10 +702,10 @@ Strength I in the Nether is the same effect at the same
 level (no stacking past Strength I). A Blood Demon in the
 Nether is permanently in its night state. Intended: the
 Nether is its home water.
-APPROVAL GATE: BLOOD DEMON IS DRAFT — Demon+Vampire remains
-BLOCKED at selection and at turning until Tyler approves this
-sheet; the rest of the Races subrace release is not held
-hostage to it.
+APPROVAL RECORD: Tyler approved this sheet 2026-11-27 18:05.
+The gate is LIFTED: Demon+Vampire is selectable and turnable,
+and the Blood Demon runtime (sun axis, lava refuge, BLOOD-WARD,
+unwarded water acid) shipped in the subrace release.
 
 ### CONTRADICTION AUDIT — every base race x Vampire (2026-11-27)
 
@@ -692,11 +722,12 @@ and redundancies are NOT contradictions and are cleared.
 | Halfling x Vampire | CLEARED | No axis conflicts. |
 | Tiefling x Vampire | CLEARED | Freeze axis untouched by the package; potion penalty and lifesteal are different channels. |
 | Merfolk x Vampire | CLEARED | Water is the vampire's sun refuge AND the merfolk's home — synergy, not contradiction; dry-out clock unaffected. |
-| Demon x Vampire | BESPOKE | Water refuge negated by the Demon's acid con, and sun damage is not fire damage so lava immunity is no daylight answer. PUT TO TYLER 2026-11-27; ruled the same day 17:55 ("Blood demon") — designed as the BLOOD DEMON, draft above, approval-gated. |
+| Demon x Vampire | BESPOKE | Water refuge negated by the Demon's acid con, and sun damage is not fire damage so lava immunity is no daylight answer. PUT TO TYLER 2026-11-27; ruled the same day 17:55 ("Blood demon") — designed as the BLOOD DEMON, sheet above; APPROVED 2026-11-27 18:05, runtime shipped. |
 | Aarakocra x Vampire | CLEARED | Flight hunger runs on the hunger bar, which blood feeding fills; no axis negated. (Sleep axis resolves to the subrace per the conflict table.) |
-| Treant x Vampire | BESPOKE | Direct sun contradiction (photosynthesis vs sun damage) — designed as the CURSED TREANT, draft above, approval-gated. |
+| Treant x Vampire | BESPOKE | Direct sun contradiction (photosynthesis vs sun damage) — designed as the CURSED TREANT, sheet above; APPROVED 2026-11-27 18:05, runtime shipped. |
 Two bespoke designs are authorized: the Cursed Treant (Tyler
-2026-11-27) and the Blood Demon (Tyler 2026-11-27 17:55), each
-approval-gated on its own sheet. Flagged pairs are put to Tyler
+2026-11-27) and the Blood Demon (Tyler 2026-11-27 17:55); both
+sheets were APPROVED 2026-11-27 18:05 and both runtimes are
+live (no approval gate remains on either). Flagged pairs are put to Tyler
 with the contradiction named — never silently stacked, never
 silently designed around.

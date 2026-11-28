@@ -864,13 +864,21 @@ public class RaceManager {
             if (health != 0) {
                 addModifier(player, Attribute.MAX_HEALTH, keyHealth, health, AttributeModifier.Operation.ADD_NUMBER);
             }
+            // MOVEMENT-SPEED CAP (SPEC design default, audit E8): the total
+            // speed modifier THIS plugin applies through its attribute write
+            // is clamped to the configured ceiling. Factions' homeland scalar
+            // and vanilla potion Speed compose outside this write and are
+            // not bound by it (see SpeedCap).
+            Double speedModifier = null;
             if (race == Race.ELF) {
-                addModifier(player, Attribute.MOVEMENT_SPEED, keySpeed,
-                        cfg.getDouble("attributes.elf-speed-multiplier", 0.10),
-                        AttributeModifier.Operation.MULTIPLY_SCALAR_1);
+                speedModifier = cfg.getDouble("attributes.elf-speed-multiplier", 0.10);
             } else if (race == Race.DWARF) {
+                speedModifier = cfg.getDouble("attributes.dwarf-speed-multiplier", -0.08);
+            }
+            if (speedModifier != null) {
                 addModifier(player, Attribute.MOVEMENT_SPEED, keySpeed,
-                        cfg.getDouble("attributes.dwarf-speed-multiplier", -0.08),
+                        SpeedCap.clampRacesSpeedModifier(speedModifier,
+                                cfg.getDouble("attributes.movement-speed-cap", 0.10)),
                         AttributeModifier.Operation.MULTIPLY_SCALAR_1);
             }
             if (race == Race.HALFLING) {

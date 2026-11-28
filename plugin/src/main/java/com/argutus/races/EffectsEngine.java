@@ -506,16 +506,17 @@ public class EffectsEngine implements Runnable {
      */
     private void handleMoonlight(Player player) {
         UUID uuid = player.getUniqueId();
-        boolean underMoon = player.getWorld().getEnvironment() == org.bukkit.World.Environment.NORMAL
-                && WorldState.isNight(player, plugin)
-                && player.getLocation().getBlock().getLightFromSky() >= 15;
+        boolean underMoon = SubraceLogic.moonlightFeeds(
+                player.getWorld().getEnvironment() == org.bukkit.World.Environment.NORMAL,
+                WorldState.isNight(player, plugin),
+                player.getLocation().getBlock().getLightFromSky());
         if (!underMoon) {
             photoSeconds.put(uuid, 0);
             return;
         }
         int per = Math.max(1, plugin.getConfig().getInt("treant.photosynthesis-seconds-per-food", 8));
         int accumulated = photoSeconds.getOrDefault(uuid, 0) + 2;
-        if (accumulated >= per) {
+        if (SubraceLogic.feedingTickDue(accumulated, per)) {
             accumulated = 0;
             if (player.getFoodLevel() < 20) {
                 player.setFoodLevel(player.getFoodLevel() + 1);
@@ -542,7 +543,7 @@ public class EffectsEngine implements Runnable {
             int dz = random.nextInt(radius * 2 + 1) - radius;
             int dy = random.nextInt(5) - 2;
             Block block = center.clone().add(dx, dy, dz).getBlock();
-            if (block.getType() == Material.NETHER_WART
+            if (SubraceLogic.graveBloomAdvances(block.getType().name())
                     && block.getBlockData() instanceof Ageable ageable) {
                 if (ageable.getAge() < ageable.getMaximumAge()) {
                     ageable.setAge(ageable.getAge() + 1);
@@ -552,10 +553,7 @@ public class EffectsEngine implements Runnable {
                                 block.getLocation().add(0.5, 0.6, 0.5), 1, 0.2, 0.2, 0.2, 0);
                     }
                 }
-            } else if (block.getType() == Material.BROWN_MUSHROOM
-                    || block.getType() == Material.RED_MUSHROOM
-                    || block.getType() == Material.CRIMSON_FUNGUS
-                    || block.getType() == Material.WARPED_FUNGUS) {
+            } else if (SubraceLogic.graveBloomThrives(block.getType().name())) {
                 if (random.nextDouble() < 0.25) {
                     block.getWorld().spawnParticle(Particle.SOUL,
                             block.getLocation().add(0.5, 0.6, 0.5), 1, 0.2, 0.2, 0.2, 0);

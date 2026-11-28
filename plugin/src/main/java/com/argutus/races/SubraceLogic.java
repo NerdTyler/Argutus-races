@@ -113,6 +113,47 @@ public final class SubraceLogic {
         return Math.max(0, foodLevel - Math.max(0, hungerCost));
     }
 
+    // ------------------------------------- cursed treant: moonlight feeding
+
+    /**
+     * CURSED TREANT moonlight gate (its sheet): inverted photosynthesis
+     * feeds ONLY under open night sky in the overworld — night, and sky
+     * light at full (15), the treant's own sunlight number mirrored.
+     * The engine's per-tick accumulation reuses the parent treant rate
+     * (treant.photosynthesis-seconds-per-food, +1 hunger per 8s default).
+     */
+    public static boolean moonlightFeeds(boolean overworld, boolean night, int skyLight) {
+        return overworld && night && skyLight >= 15;
+    }
+
+    /** A feeding tick is due once the accumulated seconds reach the rate. */
+    public static boolean feedingTickDue(int accumulatedSeconds, int secondsPerFood) {
+        return accumulatedSeconds >= Math.max(1, secondsPerFood);
+    }
+
+    // ------------------------------------- cursed treant: grave bloom
+
+    /**
+     * GRAVE BLOOM (Cursed Treant sheet): Verdant Presence INVERTED — fungi,
+     * mushrooms and nether wart thrive in its radius; LIVING crops get NO
+     * bonus. Material names are Bukkit Material enum names, passed as
+     * strings so this stays headless-testable.
+     */
+    public static boolean graveBloomThrives(String materialName) {
+        String m = norm(materialName);
+        if (m == null) return false;
+        return switch (m) {
+            case "NETHER_WART", "BROWN_MUSHROOM", "RED_MUSHROOM",
+                 "CRIMSON_FUNGUS", "WARPED_FUNGUS" -> true;
+            default -> false;
+        };
+    }
+
+    /** Of the Grave Bloom set, only nether wart is ageable and advances. */
+    public static boolean graveBloomAdvances(String materialName) {
+        return "NETHER_WART".equals(norm(materialName));
+    }
+
     // --------------------------------------------------------- blood-ward
 
     /** BLOOD-WARD (Blood Demon sheet): a blood drink grants water tolerance. */
