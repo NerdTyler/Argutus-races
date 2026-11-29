@@ -453,8 +453,18 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
         int cost = cfg.getInt("subrace.turning.sire-hunger-cost", 4);
         switch (disposition) {
             case ACCEPT -> {
+                // 1.4.6 (audit HIGH-1/HIGH-3 shape): the NPCs write is
+                // attempted FIRST. If the hook cannot write right now,
+                // NOTHING one-shot is consumed — no hunger cost, no sire
+                // cooldown — and the turning can simply be tried again
+                // once the hook is back, instead of dying silently.
+                if (!npcs.setCitizenSubrace(citizenId, Subrace.VAMPIRE.name())) {
+                    sire.sendMessage(Component.text("The turning cannot take hold right now — "
+                            + "the citizen's record is unreachable. Nothing was spent; try again shortly.",
+                            NamedTextColor.GRAY));
+                    return true;
+                }
                 sire.setFoodLevel(SubraceLogic.foodAfterTurningCost(sire.getFoodLevel(), cost));
-                npcs.setCitizenSubrace(citizenId, Subrace.VAMPIRE.name());
                 manager().stampSireCooldown(sire.getUniqueId());
                 sire.sendMessage(Component.text(citizen.name() + " accepts the gift. The turning is done — "
                         + "they carry the Vampire subrace now.", NamedTextColor.DARK_RED));
@@ -587,7 +597,11 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
         boolean offerings = SubraceLogic.offeringsPresent(ritualCarried(player), ritualRequiredOfferings());
         return SubraceLogic.ritualEligibility(
                 manager().isVampire(player),
-                plugin.getFaithHook().isBlessed(player.getUniqueId()),
+                // FAIL-CLOSED (1.4.6, audit HIGH-1): the rite is a turning
+                // gate, so an UNREADABLE blessing seam bars it exactly as
+                // a live blessing does. A genuinely absent Faith reads
+                // KNOWN-unblessed, so the rite is unaffected there.
+                plugin.getFaithHook().blessingBlocksTurning(player.getUniqueId()),
                 night, offerings);
     }
 

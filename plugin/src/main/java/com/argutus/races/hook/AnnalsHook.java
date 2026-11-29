@@ -12,11 +12,18 @@ import java.util.logging.Logger;
  * ArgutusNpcs uses. Notable turnings and cures are chronicle material;
  * every failure is silent — the chronicle is an enhancement, never a
  * dependency.
+ *
+ * RESOLUTION (1.4.6, audit HIGH-1): the NPCs 1.4.2 discipline via
+ * {@link HookResolution} — a transient outcome (Core absent or not yet
+ * enabled) is NEVER cached and retries on the next record() call; only
+ * a genuine signature failure against an ENABLED Core (no annals
+ * method on that build) hard-caches, with a distinguishing log line.
+ * The pre-1.4.6 hook latched the first outcome for the life of the JVM.
  */
 public final class AnnalsHook {
 
     private final Logger logger;
-    private boolean resolved;
+    private final HookResolution resolution = new HookResolution();
     private Object core;
     private Method annalsMethod;
 
@@ -25,17 +32,26 @@ public final class AnnalsHook {
     }
 
     private boolean resolve() {
-        if (resolved) return core != null;
-        resolved = true;
+        if (resolution.connected()) return true;
+        if (resolution.hardFailed()) return false;
+        Plugin plugin = Bukkit.getPluginManager().getPlugin("ArgutusCore");
+        if (plugin == null || !plugin.isEnabled()) {
+            resolution.transientFailure(); // absent / still enabling — retry next call
+            return false;
+        }
         try {
-            Plugin plugin = Bukkit.getPluginManager().getPlugin("ArgutusCore");
-            if (plugin == null) return false;
-            annalsMethod = plugin.getClass().getMethod("annals", String.class, String.class);
-            core = plugin;
+            Method m = plugin.getClass().getMethod("annals", String.class, String.class);
+            this.annalsMethod = m;
+            this.core = plugin;
+            resolution.success();
             return true;
-        } catch (ReflectiveOperationException e) {
-            logger.fine("Annals hook unavailable (" + e.getMessage() + ") - turnings will not be chronicled.");
-            core = null;
+        } catch (NoSuchMethodException e) {
+            // ENABLED target without the method: a genuine signature
+            // failure — hard-cache it (distinguishing PERMANENT line).
+            resolution.genuineFailure();
+            logger.warning("Annals hook PERMANENTLY unavailable: enabled ArgutusCore has no "
+                    + "annals(String, String) method (" + e.getMessage()
+                    + ") - turnings will not be chronicled this session.");
             return false;
         }
     }

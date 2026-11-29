@@ -550,7 +550,9 @@ public class RaceListener implements Listener {
                 return;
             }
             int prior = manager.exposureCount(victim.getUniqueId());
-            boolean blessed = plugin.getFaithHook().isBlessed(victim.getUniqueId());
+            // FAIL-CLOSED (1.4.6, audit HIGH-1): an UNREADABLE blessing
+            // seam blocks the turn exactly as a live blessing does.
+            boolean blessed = plugin.getFaithHook().blessingBlocksTurning(victim.getUniqueId());
             boolean survived = SubraceLogic.victimSurvives(victim.isDead(), victim.getHealth());
             boolean turns = SubraceLogic.accidentalTurnOccurs(random.nextDouble(),
                     cfg.getDouble("subrace.accidental-chance", 0.02), prior,
@@ -578,7 +580,8 @@ public class RaceListener implements Listener {
             return;
         }
         int prior = manager.citizenExposureCount(citizenId);
-        boolean blessed = plugin.getFaithHook().isBlessed(citizenId);
+        // FAIL-CLOSED (1.4.6, audit HIGH-1): same gate law as players.
+        boolean blessed = plugin.getFaithHook().blessingBlocksTurning(citizenId);
         boolean survived = SubraceLogic.victimSurvives(target.isDead(), target.getHealth());
         boolean turns = SubraceLogic.accidentalTurnOccurs(random.nextDouble(),
                 cfg.getDouble("subrace.accidental-chance", 0.02), prior,
