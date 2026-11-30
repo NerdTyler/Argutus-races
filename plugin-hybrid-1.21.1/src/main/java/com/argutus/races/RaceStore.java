@@ -56,6 +56,7 @@ public class RaceStore {
         public boolean lineageCured;
         public boolean lineageAccidental;
         public boolean lineageRitual;
+        public boolean lineageBestowed;
 
         /** True when the record carries no state at all (a player who never interacted). */
         public boolean isEmpty() {
@@ -128,6 +129,7 @@ public class RaceStore {
             rec.lineageCured = yaml.getBoolean("lineage-cured", false);
             rec.lineageAccidental = yaml.getBoolean("lineage-accidental", false);
             rec.lineageRitual = yaml.getBoolean("lineage-ritual", false);
+            rec.lineageBestowed = yaml.getBoolean("lineage-bestowed", false);
         }
         return rec;
     }
@@ -158,6 +160,7 @@ public class RaceStore {
             yaml.set("lineage-cured", rec.lineageCured);
             if (rec.lineageAccidental) yaml.set("lineage-accidental", true);
             if (rec.lineageRitual) yaml.set("lineage-ritual", true);
+            if (rec.lineageBestowed) yaml.set("lineage-bestowed", true);
         }
         saveYaml(yaml, playerFile(uuid), playersDir);
     }
@@ -252,6 +255,7 @@ public class RaceStore {
                 rec.lineageCured = legacy.getBoolean(base + "cured", false);
                 rec.lineageAccidental = legacy.getBoolean(base + "accidental", false);
                 rec.lineageRitual = legacy.getBoolean(base + "ritual", false);
+                rec.lineageBestowed = legacy.getBoolean(base + "bestowed", false);
             }
         }
         int playerCount = 0;

@@ -211,12 +211,15 @@ class SubraceLogicTest {
     @Test
     void noPassiveSpreadGrantPathExists() {
         var values = SubraceLogic.GrantSource.values();
-        // 8 doors: the original five + ACCIDENTAL_FEEDING (Door 3) +
+        // 9 doors: the original five + ACCIDENTAL_FEEDING (Door 3) +
         // RELAPSE (1.4.1, \u00a7F13.7 stage 4 \u2014 a restore of a lifted subrace,
         // fired by Faith's clock through the grant door, NOT passive spread) +
         // RITUAL (Door 4, 1.4.4 \u2014 a deliberate SELF-turning by rite, an act
-        // of the seeker's own will, NOT passive spread).
-        assertEquals(8, values.length);
+        // of the seeker's own will, NOT passive spread) +
+        // BESTOWAL (1.4.15, FAITH-SPEC \u00a7F14 \u2014 a deliberate turning
+        // officiated at a vampire church's temple rite, the officiant
+        // standing as sire, NOT passive spread).
+        assertEquals(9, values.length);
         for (var v : values) {
             String n = v.name();
             assertFalse(n.contains("PASSIVE") || n.contains("AURA") || n.contains("CONTACT")
@@ -227,6 +230,7 @@ class SubraceLogicTest {
         assertNotNull(SubraceLogic.GrantSource.valueOf("MOD_HOOK"));
         assertNotNull(SubraceLogic.GrantSource.valueOf("RELAPSE"));
         assertNotNull(SubraceLogic.GrantSource.valueOf("RITUAL"));
+        assertNotNull(SubraceLogic.GrantSource.valueOf("BESTOWAL"));
     }
 
     // ------------------------------------------------ door 4: the rite

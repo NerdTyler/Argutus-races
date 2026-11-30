@@ -41,6 +41,7 @@ class RaceStoreTest {
         r.lineageCured = true;
         r.lineageAccidental = true;
         r.lineageRitual = true;
+        r.lineageBestowed = true;
         return r;
     }
 
@@ -64,6 +65,7 @@ class RaceStoreTest {
         assertEquals(want.lineageCured, got.lineageCured, "lineageCured");
         assertEquals(want.lineageAccidental, got.lineageAccidental, "lineageAccidental");
         assertEquals(want.lineageRitual, got.lineageRitual, "lineageRitual");
+        assertEquals(want.lineageBestowed, got.lineageBestowed, "lineageBestowed");
     }
 
     @Test

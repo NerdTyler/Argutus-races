@@ -354,6 +354,8 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
                         ? " (ACCIDENTAL — turned at a feeding; the sire may never have known)" : "")
                         + (lineage != null && lineage.ritual
                         ? " (RITUAL — self-turned by the Rite of the First Night; the sire is the self)" : "")
+                        + (lineage != null && lineage.bestowed
+                        ? " (BESTOWED — temple rite)" : "")
                         + (lineage != null && lineage.cured
                         ? " (this line was cured once — a cure is provisional until pilgrimage-confirmed, R49)" : ""),
                         NamedTextColor.DARK_RED));
@@ -875,16 +877,17 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
                 blessed ? NamedTextColor.AQUA : NamedTextColor.GRAY));
         UUID sire = manager.sireOf(uuid);
         String sireDisplay = null;
-        boolean accidental = false, ritual = false, cured = false;
+        boolean accidental = false, ritual = false, bestowed = false, cured = false;
         if (sire != null) {
             var lineage = manager.lineageOf(uuid);
             String sireName = Bukkit.getOfflinePlayer(sire).getName();
             sireDisplay = sireName == null ? sire.toString() : sireName;
             accidental = lineage != null && lineage.accidental;
             ritual = lineage != null && lineage.ritual;
+            bestowed = lineage != null && lineage.bestowed;
             cured = lineage != null && lineage.cured;
         }
-        for (String line : lineageStatusLines(sireDisplay, accidental, ritual, cured,
+        for (String line : lineageStatusLines(sireDisplay, accidental, ritual, bestowed, cured,
                 manager.progenyCount(uuid))) {
             sender.sendMessage(Component.text(line, NamedTextColor.DARK_RED));
         }
@@ -902,12 +905,13 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
      * Pure and Bukkit-free so the rule itself is unit-testable.
      */
     static List<String> lineageStatusLines(String sireDisplay, boolean accidental, boolean ritual,
-                                           boolean cured, int progeny) {
+                                           boolean bestowed, boolean cured, int progeny) {
         List<String> lines = new ArrayList<>();
         if (sireDisplay != null) {
             lines.add("Lineage sire: " + sireDisplay
                     + (accidental ? " (ACCIDENTAL)" : "")
                     + (ritual ? " (RITUAL — self-turned, Door 4)" : "")
+                    + (bestowed ? " (BESTOWED — temple rite)" : "")
                     + (cured ? " (cured once — provisional until confirmed, R49)" : ""));
         }
         lines.add("Progeny turned: " + progeny);
@@ -1029,6 +1033,10 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
                         + "crafted cure and no other door.",
                 "Stand at a temple of a faith willing to cure (Undeath/Death faiths "
                         + "refuse; Sun faiths cure as mission), with a priest of that faith, and use /faith cure.",
+                "Vampire-founded churches do not cure — they bestow: at a vampire's "
+                        + "church the rite runs the other way, turning the willing instead of lifting the curse.",
+                "A vampire-led faction's churches do not cure while that leadership "
+                        + "stands — the journey to a willing church beyond its rule is part of the ordeal.",
                 "The rite scales with your vampire age: shrine for the fresh, temple "
                         + "for the established, cathedral for the ancient — and a cathedral rite can fail, leaving "
                         + "the sun softened but the curse intact.",

@@ -552,6 +552,51 @@ this pass; citizens do not cast Summon Thrall (no
 thrall-summoning AI; a citizen's subrace shows in traits/
 standing/faith math only). Scope line, not a bug.
 
+### THE VAMPIRE CHURCH — see FAITH-SPEC §F14
+
+The cure-refusal + bestowal law (Tyler 2026-11-29) lives in
+FAITH-SPEC §F14; this subsection is the Races-side cross-reference —
+what Races itself carries of the package (Races 1.4.15):
+
+- **GrantSource.BESTOWAL** joins the grant-door enum — the complete
+  list of doors stays complete: SELECTION, TURNING, MOD_HOOK, ADMIN,
+  MIGRATION, ACCIDENTAL_FEEDING, RELAPSE, RITUAL, BESTOWAL. A
+  bestowal is a deliberate temple turning, never passive spread.
+- **The seam: `RaceManager.bestowVampire(UUID recipient, UUID sire)`**
+  — the one new Races method of the package; ArgutusFaith calls it
+  reflectively when a vampire-founded church bestows at its temple,
+  the officiant standing as sire. It refuses (false — nothing paid,
+  nothing granted) when ANY of: the recipient already carries the
+  vampire subrace; the recipient has NO base race; a turning is
+  already in progress for the recipient; the recipient is BLESSED
+  (Races' own FaithHook read, fail-closed per the 1.4.6 discipline —
+  hook uncertainty reads as blocked); or the sire cannot pay the
+  hunger cost. The refusal decision is the pure function
+  `SubraceLogic.bestowalDecision(alreadyVampire, hasRace,
+  pendingTurning, blessed, sireCanPay)`. On the all-clear the seam
+  pays the sire's hunger cost (`subrace.turning.sire-hunger-cost`,
+  from the sire's food level), stamps the sire cooldown
+  (`subrace.turning.cooldown-seconds`), and grants through the ONE
+  grant door as `grantSubrace(recipient, VAMPIRE, BESTOWAL, sire)`.
+- **The bestowed lineage marker.** A bestowal writes a normal
+  deliberate-turning lineage entry — sire = the officiant, when =
+  the rite, cured=false, accidental=false, ritual=false — PLUS
+  `bestowed=true` on `LineageEntry`, persisted as the RaceStore
+  codec field `lineage-bestowed` (round-tripped like the RITUAL
+  marker; the brief's one addition to the persisted keys). Progeny
+  counts INCLUDE the bestowed — they are the sire's progeny in
+  truth (the entry is no self-sire link).
+- **Readouts.** `/race status`, `/race info`, and the hub identity
+  view render the BESTOWED marker beside the ACCIDENTAL and RITUAL
+  markers on the lineage line — "(BESTOWED — temple rite)".
+- **cureInfoLines.** The one cure-explanation source both legs
+  mirror gains two sentences: vampire-founded churches do not
+  cure (they bestow), and a vampire-led faction's churches do not
+  cure while that leadership stands.
+- **The Mantle of the Dead is a Faith rite with NO Races read** —
+  the ward does not mirror here, deliberately: Races keeps no ward
+  state and no surface in this plugin reports it.
+
 ## BESPOKE VARIANTS — combinations that don't stack, they're designed (Tyler 2026-11-27)
 
 The overlay model gains a BESPOKE VARIANT registry: combinations
@@ -920,3 +965,19 @@ silently designed around.
 - **Optimization, measured honestly:** the hot paths were read first (engine tick, thrall tick, hub render). At this codebase's scale (a 2s tick over online players; thralls bounded by online vampires) no algorithmic waste exists to remove: the tick's per-player work is a fixed switch plus map reads, config reads are Bukkit map lookups, and `tickThralls` already early-returns when empty. The one structural candidate — merging the tick's two passes over online players — was left alone: the tick runs as three ordered phases (relapse poll for everyone → turning/onset completions → per-player reconcile), and folding the poll into the reconcile loop would reorder that phase timing across players to save one small collection walk per 2s. Not a trade a behaviour-preserving pass makes. The deduplications above are the pass's code-motion; they change no complexity class and no numbers are claimed for them.
 
 **Tests:** no test was added, removed, or modified — the pass changes no behaviour for a test to pin. Suite: 86/86 both variants (unchanged from 1.4.13).
+
+## VAMPIRE CHURCH — the Races half (1.4.15, Tyler's order 2026-11-29; FAITH-SPEC §F14)
+
+**RENUMBER NOTE:** the design brief (~/workspace/argutus-faith/VAMPIRE-CHURCH-DESIGN.md) named this build Races 1.4.9; the release, parity, flow, audit-fix, and code-quality trains took 1.4.9–1.4.14 in the meantime (each wave record above carries its own renumber note). The package therefore ships as **1.4.15** — the renumber changes nothing else in the design.
+
+**Scope discipline:** ONE new additive method plus its supporting marker plumbing and two readout touches — nothing else in Races changes. No new player commands. Cure/restore/turning behaviour is untouched by the new source (pinned).
+
+**What changed:**
+- `SubraceLogic`: `GrantSource.BESTOWAL` joins the enum (the no-passive-spread invariant test now pins 9 doors, BESTOWAL named); the seam's refusal decision as the pure `bestowalDecision(...)` + `BestowalDecision` enum; `bestowedLineage(source)` beside the RITUAL/ACCIDENTAL marker selectors.
+- `RaceManager`: `bestowVampire(UUID, UUID)` — pays the sire hunger cost + cooldown stamp inside the seam, grants through the one door as BESTOWAL with the bestowed marker; `LineageEntry.bestowed` set by the grant door for BESTOWAL grants.
+- `RaceStore`: persisted codec field `lineage-bestowed`, round-tripped like `lineage-ritual` (the brief's one addition to the frozen persisted keys).
+- Readouts: BESTOWED marker on the `/race info` sire line, the `/race status` lineage lines, and the hub identity view's Lineage item; `cureInfoLines` gains the two §F14 sentences (vampire-founded churches bestow instead of curing; a vampire-led faction's churches do not cure while that leadership stands).
+- Seam completion (post-build, same 1.4.15 — nothing had shipped): two additive reads ArgutusFaith 1.2.12 resolves reflectively now exist on `RaceManager` — `hasRace(UUID)` (the UUID twin of the shipped `hasRace(Player)`, which delegates to it; Faith's §F14 bestowal pre-check) and `lineageTurningMillis(UUID)` (the lineage's datable turning instant, `LineageEntry.when`; 0 = none datable, Faith's §F14.2 backfill rung 4 reads 0 as "unknown" and falls to the rung-5 fallback — the read never invents a date).
+- SPEC: the "THE VAMPIRE CHURCH — see FAITH-SPEC §F14" cross-reference subsection in the vampire-overlay chapter (above).
+
+**Tests:** `BestowalTest` 11 (new): the seam decision table (each refusal input independently, the brief's refusal order, the all-clear grant), BESTOWAL in the door list, marker selection (only BESTOWAL writes it), the lineage entry a BESTOWAL grant records (sire + marker, no self-sire), and the cure/restore-untouched pin. `StatusParityTest` 4 (was 3): + the BESTOWED status-line rendering. `RaceStoreTest`'s full-record round trip now carries `lineageBestowed`. `SeamReadsTest` 7 (seam completion): Faith's exact reflective lookups replicated as pins (`hasRace(UUID)` → boolean, `lineageTurningMillis(UUID)` → long, the shipped Player overload untouched), plus the turning read's sentinel truth table (turned record → its recorded instant; cured record keeps its instant; absent or undated entry → 0). Suite: 105/105 both variants (was 86/86 before the package, 98/98 at the package build).

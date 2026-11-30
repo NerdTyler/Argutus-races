@@ -60,6 +60,8 @@ public class RaceManager {
         public final boolean accidental;
         /** Door 4: true when the carrier turned THEMSELVES by the Rite of the First Night (sire = self). */
         public final boolean ritual;
+        /** The Vampire Church (§F14): true when the gift was BESTOWED at a temple rite (sire = the officiant). */
+        public final boolean bestowed;
         LineageEntry(UUID sire, long when, boolean cured) {
             this(sire, when, cured, false);
         }
@@ -67,8 +69,11 @@ public class RaceManager {
             this(sire, when, cured, accidental, false);
         }
         LineageEntry(UUID sire, long when, boolean cured, boolean accidental, boolean ritual) {
+            this(sire, when, cured, accidental, ritual, false);
+        }
+        LineageEntry(UUID sire, long when, boolean cured, boolean accidental, boolean ritual, boolean bestowed) {
             this.sire = sire; this.when = when; this.cured = cured; this.accidental = accidental;
-            this.ritual = ritual;
+            this.ritual = ritual; this.bestowed = bestowed;
         }
     }
 
@@ -244,7 +249,8 @@ public class RaceManager {
         if (rec.hasLineage && rec.lineageSire != null) {
             try {
                 lineage.put(uuid, new LineageEntry(UUID.fromString(rec.lineageSire),
-                        rec.lineageWhen, rec.lineageCured, rec.lineageAccidental, rec.lineageRitual));
+                        rec.lineageWhen, rec.lineageCured, rec.lineageAccidental, rec.lineageRitual,
+                        rec.lineageBestowed));
                 vampireHistory.add(uuid);
             } catch (IllegalArgumentException ignored) {
             }
@@ -282,6 +288,7 @@ public class RaceManager {
             rec.lineageCured = entry.cured;
             rec.lineageAccidental = entry.accidental;
             rec.lineageRitual = entry.ritual;
+            rec.lineageBestowed = entry.bestowed;
         }
         return rec;
     }
@@ -403,7 +410,21 @@ public class RaceManager {
     }
 
     public boolean hasRace(Player player) {
-        return getRace(player) != null;
+        return hasRace(player.getUniqueId());
+    }
+
+    /**
+     * The UUID twin of {@link #hasRace(Player)} — THE seam ArgutusFaith
+     * resolves reflectively for its §F14 bestowal pre-check (exact
+     * signature: public boolean hasRace(UUID)). One read behind both
+     * overloads, so they cannot disagree: a base race record present.
+     * The bestow seam itself refuses a raceless recipient regardless —
+     * this read only lets Faith skip the offer earlier. Null-safe: no
+     * uuid, no race.
+     */
+    public boolean hasRace(UUID uuid) {
+        if (uuid == null) return false;
+        return getRace(uuid) != null;
     }
 
     /**
@@ -636,7 +657,7 @@ public class RaceManager {
             vampireSince.put(uuid, System.currentTimeMillis());
             if (sire != null) {
                 lineage.put(uuid, new LineageEntry(sire, System.currentTimeMillis(), false, accidental,
-                        SubraceLogic.ritualLineage(source)));
+                        SubraceLogic.ritualLineage(source), SubraceLogic.bestowedLineage(source)));
             }
         }
         pendingTurnings.remove(uuid);
@@ -650,6 +671,44 @@ public class RaceManager {
             updateTabPrefix(online);
         }
         return true;
+    }
+
+    /**
+     * THE BESTOWAL SEAM — the one new Races method of the Vampire Church
+     * package (FAITH-SPEC §F14, Races 1.4.15; exact signature: public boolean
+     * bestowVampire(UUID recipient, UUID sire)). ArgutusFaith calls this
+     * reflectively when a vampire-founded church bestows the gift at its
+     * temple: the officiant stands as sire. The grant lands through the ONE
+     * grant door as grantSubrace(recipient, VAMPIRE, BESTOWAL, sire) with
+     * the bestowed lineage marker set — progeny counts include the bestowed,
+     * as for every other sire. Refuses (false, nothing paid, nothing
+     * granted) when ANY of the seam's refusal table holds — the decision
+     * itself is the pure SubraceLogic.bestowalDecision: recipient already
+     * carries the vampire subrace; recipient has NO base race; a turning is
+     * already in progress for the recipient; recipient is BLESSED (Races'
+     * own FaithHook read, fail-closed per the 1.4.6 discipline — hook
+     * uncertainty reads as blocked); sire cannot pay the hunger cost
+     * (subrace.turning.sire-hunger-cost, from the sire's food level — a
+     * sire who is not online cannot pay). Otherwise the sire pays the
+     * hunger cost, takes the sire cooldown stamp
+     * (subrace.turning.cooldown-seconds), and the grant lands.
+     */
+    public boolean bestowVampire(UUID recipient, UUID sire) {
+        if (recipient == null || sire == null) return false;
+        ensureLoaded(recipient);
+        Player sirePlayer = Bukkit.getPlayer(sire);
+        int cost = plugin.getConfig().getInt("subrace.turning.sire-hunger-cost", 4);
+        boolean sireCanPay = sirePlayer != null
+                && SubraceLogic.sireCanPay(sirePlayer.getFoodLevel(), cost);
+        boolean blessed = plugin.getFaithHook().blessingBlocksTurning(recipient);
+        if (SubraceLogic.bestowalDecision(isVampire(recipient), getRace(recipient) != null,
+                pendingTurnings.containsKey(recipient), blessed, sireCanPay)
+                != SubraceLogic.BestowalDecision.GRANT) {
+            return false;
+        }
+        sirePlayer.setFoodLevel(SubraceLogic.foodAfterTurningCost(sirePlayer.getFoodLevel(), cost));
+        stampSireCooldown(sire);
+        return grantSubrace(recipient, Subrace.VAMPIRE, SubraceLogic.GrantSource.BESTOWAL, sire);
     }
 
     /**
@@ -712,6 +771,35 @@ public class RaceManager {
         if (uuid == null) return false;
         ensureLoaded(uuid);
         return vampireHistory.contains(uuid) || lineage.containsKey(uuid);
+    }
+
+    /**
+     * The lineage's datable turning instant (epoch millis) — THE seam
+     * ArgutusFaith resolves reflectively for its §F14.2 founder-stamp
+     * backfill, rung 4 (exact signature: public long
+     * lineageTurningMillis(UUID)). The answer is the one turning
+     * instant the sire-line record carries: LineageEntry.when, written
+     * by the grant door at the turning and kept through a cure (cured
+     * is a status, not an erasure). 0 when the record carries no
+     * datable instant — no lineage entry, or a legacy entry with no
+     * recorded time — which Faith's ladder reads as "none datable" and
+     * falls to its rung-5 fallback (stamp FALSE + UNRESOLVED). This
+     * read never invents a date: an unknown turning stays unknown.
+     */
+    public long lineageTurningMillis(UUID uuid) {
+        if (uuid == null) return 0L;
+        ensureLoaded(uuid);
+        return lineageTurningMillis(lineage.get(uuid));
+    }
+
+    /**
+     * The pure read behind {@link #lineageTurningMillis(UUID)}: the
+     * entry's recorded instant, or 0 when it carries none. Pure and
+     * static so the sentinel rule itself is unit-testable (the
+     * raceChoiceOpen pattern).
+     */
+    public static long lineageTurningMillis(LineageEntry entry) {
+        return entry != null ? entry.when : 0L;
     }
 
     /**

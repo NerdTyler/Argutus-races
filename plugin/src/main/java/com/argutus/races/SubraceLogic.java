@@ -22,10 +22,15 @@ public final class SubraceLogic {
      * RITUAL (Door 4, Tyler 2026-11-28) is a deliberate SELF-turning by rite:
      * the seeker performs it on themselves, at night, unblessed, paying
      * offerings and a blood price — an act of will, never weather.
+     * BESTOWAL (the Vampire Church rite, FAITH-SPEC §F14, Races 1.4.15) is a
+     * deliberate turning officiated at a vampire-founded church's temple:
+     * the officiant stands as sire and pays the sire's standing costs
+     * through {@code RaceManager.bestowVampire} — again an act of will,
+     * never weather.
      * The no-passive-spread invariant test asserts this enum never grows a
      * passive/aura/contact value.
      */
-    public enum GrantSource { SELECTION, TURNING, MOD_HOOK, ADMIN, MIGRATION, ACCIDENTAL_FEEDING, RELAPSE, RITUAL }
+    public enum GrantSource { SELECTION, TURNING, MOD_HOOK, ADMIN, MIGRATION, ACCIDENTAL_FEEDING, RELAPSE, RITUAL, BESTOWAL }
 
     /** What load-time migration does with a legacy standalone-VAMPIRE record. */
     public enum MigrationAction { NONE, TYLER_CURSED_TREANT, PROMPT_BASE_CHOICE }
@@ -315,6 +320,37 @@ public final class SubraceLogic {
     /** The Door 3 lineage marker: only an ACCIDENTAL_FEEDING grant writes it. */
     public static boolean accidentalLineage(GrantSource source) {
         return source == GrantSource.ACCIDENTAL_FEEDING;
+    }
+
+    /** The Vampire Church lineage marker: only a BESTOWAL grant writes it. */
+    public static boolean bestowedLineage(GrantSource source) {
+        return source == GrantSource.BESTOWAL;
+    }
+
+    // ------------------------------------------- the bestowal seam (§F14)
+
+    /** What the bestowal seam (RaceManager.bestowVampire) decided. */
+    public enum BestowalDecision { GRANT, ALREADY_VAMPIRE, NO_BASE_RACE, TURNING_IN_PROGRESS, BLESSED, SIRE_CANNOT_PAY }
+
+    /**
+     * THE BESTOWAL REFUSAL DECISION (FAITH-SPEC §F14, Races 1.4.15), pure so
+     * the seam pins without a server. The bestowal refuses when ANY of: the
+     * recipient already carries the vampire subrace; the recipient has NO
+     * base race; a turning is already in progress for the recipient; the
+     * recipient is BLESSED (the caller passes Races' own FaithHook read,
+     * fail-closed per the 1.4.6 discipline — hook uncertainty arrives here
+     * as blocked); or the sire cannot pay the hunger cost. Checks run in
+     * the brief's order; only the all-clear grants.
+     */
+    public static BestowalDecision bestowalDecision(boolean alreadyVampire, boolean hasRace,
+                                                    boolean pendingTurning, boolean blessed,
+                                                    boolean sireCanPay) {
+        if (alreadyVampire) return BestowalDecision.ALREADY_VAMPIRE;
+        if (!hasRace) return BestowalDecision.NO_BASE_RACE;
+        if (pendingTurning) return BestowalDecision.TURNING_IN_PROGRESS;
+        if (blessed) return BestowalDecision.BLESSED;
+        if (!sireCanPay) return BestowalDecision.SIRE_CANNOT_PAY;
+        return BestowalDecision.GRANT;
     }
 
     // ------------------------------------------------- staged onset

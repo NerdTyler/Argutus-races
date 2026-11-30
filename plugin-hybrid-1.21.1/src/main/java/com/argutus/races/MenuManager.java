@@ -744,6 +744,10 @@ public class MenuManager implements Listener {
                 lineageLore.add("RITUAL — self-turned by the Rite");
                 lineageLore.add("of the First Night; the sire is the self.");
             }
+            if (lineage != null && lineage.bestowed) {
+                lineageLore.add("BESTOWED — temple rite;");
+                lineageLore.add("the officiant stands as sire.");
+            }
             if (lineage != null && lineage.cured) {
                 lineageLore.add("Cured once — provisional until pilgrimage-confirmed (R49).");
             }

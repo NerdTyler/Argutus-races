@@ -23,24 +23,32 @@ class StatusParityTest {
     void progenyPrintsForASireWithNoSireOfTheirOwn() {
         // The F-1 case itself: sireOf == null, progeny > 0.
         assertEquals(List.of("Progeny turned: 3"),
-                RaceCommand.lineageStatusLines(null, false, false, false, 3));
+                RaceCommand.lineageStatusLines(null, false, false, false, false, 3));
     }
 
     @Test
     void progenyPrintsAlongsideTheSireLine() {
         assertEquals(List.of("Lineage sire: Morvain", "Progeny turned: 0"),
-                RaceCommand.lineageStatusLines("Morvain", false, false, false, 0));
+                RaceCommand.lineageStatusLines("Morvain", false, false, false, false, 0));
     }
 
     @Test
     void sireSuffixesSurviveTheExtraction() {
         assertEquals(List.of("Lineage sire: Morvain (ACCIDENTAL)", "Progeny turned: 1"),
-                RaceCommand.lineageStatusLines("Morvain", true, false, false, 1));
+                RaceCommand.lineageStatusLines("Morvain", true, false, false, false, 1));
         assertEquals(List.of("Lineage sire: Morvain (RITUAL — self-turned, Door 4)",
                         "Progeny turned: 2"),
-                RaceCommand.lineageStatusLines("Morvain", false, true, false, 2));
+                RaceCommand.lineageStatusLines("Morvain", false, true, false, false, 2));
         assertEquals(List.of("Lineage sire: Morvain (cured once — provisional until confirmed, R49)",
                         "Progeny turned: 5"),
-                RaceCommand.lineageStatusLines("Morvain", false, false, true, 5));
+                RaceCommand.lineageStatusLines("Morvain", false, false, false, true, 5));
+    }
+
+    @Test
+    void bestowedSuffixRendersBesideTheOthers() {
+        // 1.4.15 (§F14): the BESTOWED marker rides the same lineage line.
+        assertEquals(List.of("Lineage sire: Morvain (BESTOWED — temple rite)",
+                        "Progeny turned: 4"),
+                RaceCommand.lineageStatusLines("Morvain", false, false, true, false, 4));
     }
 }
