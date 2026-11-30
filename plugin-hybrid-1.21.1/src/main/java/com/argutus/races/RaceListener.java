@@ -46,6 +46,12 @@ import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
 
+/**
+ * The event leg: join/quit lifecycle, combat and feeding rules (Door 3
+ * accidental turning starts here), hunger drain, XP and sleep/phantom
+ * gates, and the death rules. Anything stateful lands in RaceManager;
+ * the pure decisions live in SubraceLogic / FactionLogic.
+ */
 public class RaceListener implements Listener {
 
     private final ArgutusRaces plugin;

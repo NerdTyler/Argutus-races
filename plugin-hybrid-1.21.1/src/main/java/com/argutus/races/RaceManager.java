@@ -22,17 +22,34 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
+/**
+ * The state hub: every player's race, subrace, lineage, turning, onset,
+ * exposure and ward state lives here, in per-player maps backed by
+ * RaceStore's per-player files (SPEC "STORAGE REBUILD", 1.4.5).
+ *
+ * SPEC anchors: the permanence rule and the sire gate (one home each,
+ * below), the grant door (every subrace grant flows through
+ * {@link #grantSubrace}), the relapse restore seam (FAITH-SPEC §F13.7),
+ * and SUBRACE UNITY ({@link #getEffectiveRace}).
+ */
 public class RaceManager {
 
     /** A consented turning in progress: who sired it, and when it takes hold. */
     public record PendingTurning(UUID sire, long completesAt) {}
 
-    /** A turning offer waiting on the target's answer (runtime only). */
-    public record TurningOffer(UUID sire, long expiresAt) {}
+    /**
+     * A turning offer waiting on the target's answer (runtime only).
+     * The id is a per-instance sequence number (1.4.11, NEW-1): two
+     * offers from the same sire are different offers, and the turning
+     * prompt's close-decline is keyed to the instance it presented —
+     * never to the sire alone.
+     */
+    public record TurningOffer(UUID sire, long expiresAt, long id) {}
 
     /** One sire->progeny link. Cured is a STATUS in the record, never an erasure. */
     public static final class LineageEntry {
@@ -83,9 +100,9 @@ public class RaceManager {
     private final Map<UUID, Long> wardExpiry = new HashMap<>();
     private final Map<UUID, PendingTurning> pendingTurnings = new HashMap<>();
     private final Map<UUID, OnsetState> onsets = new HashMap<>();            // players, persisted
-    private final Map<UUID, java.util.List<Long>> exposures = new HashMap<>(); // players, persisted
+    private final Map<UUID, List<Long>> exposures = new HashMap<>(); // players, persisted
     private final Map<UUID, OnsetState> citizenOnsets = new HashMap<>();     // citizens, persisted
-    private final Map<UUID, java.util.List<Long>> citizenExposures = new HashMap<>();
+    private final Map<UUID, List<Long>> citizenExposures = new HashMap<>();
     private final Map<UUID, LineageEntry> lineage = new HashMap<>();
     private final Set<UUID> vampireHistory = new HashSet<>();   // ever carried VAMPIRE (persisted)
     private final Map<UUID, Integer> relapseStages = new HashMap<>(); // runtime cache of Faith's stage
@@ -255,7 +272,7 @@ public class RaceManager {
             rec.onsetSire = onset.sire().toString();
             rec.onsetStarted = onset.startedAt();
         }
-        java.util.List<Long> exp = exposures.get(uuid);
+        List<Long> exp = exposures.get(uuid);
         if (exp != null) rec.exposureTimes = new ArrayList<>(exp);
         LineageEntry entry = lineage.get(uuid);
         if (entry != null) {
@@ -276,7 +293,7 @@ public class RaceManager {
             rec.sire = onset.sire().toString();
             rec.started = onset.startedAt();
         }
-        java.util.List<Long> exp = citizenExposures.get(cid);
+        List<Long> exp = citizenExposures.get(cid);
         if (exp != null) rec.exposureTimes = new ArrayList<>(exp);
         return rec;
     }
@@ -389,13 +406,72 @@ public class RaceManager {
         return getRace(player) != null;
     }
 
-    public void setRace(Player player, Race race, boolean giveKitIfFirst) {
-        setRace(player, race, null, giveKitIfFirst);
+    /**
+     * THE PERMANENCE RULE — one home, every leg (Interface Law, parity
+     * audit V1): a race choice is open only while the player has no race
+     * yet, or still owes the base choice from the subrace migration. Once
+     * a race is settled, {@link #setRace} refuses and NO surface — GUI
+     * confirm click, text confirm, or any future caller — can overwrite
+     * it. The only overwrite of a settled race is the admin door
+     * ({@link #forceSetRace}, /race set); turning and cure never pass
+     * through here (they move the subrace, not the base race). Pure and
+     * static so the rule itself is unit-testable and every leg inherits
+     * it from the manager instead of re-checking (or forgetting to).
+     */
+    public static boolean raceChoiceOpen(boolean hasRace, boolean pendingBaseChoice) {
+        return !hasRace || pendingBaseChoice;
     }
 
-    public void setRace(Player player, Race race, Subrace subrace, boolean giveKitIfFirst) {
+    /** The permanence rule read for one player. */
+    public boolean raceChoiceOpen(UUID uuid) {
+        ensureLoaded(uuid);
+        return raceChoiceOpen(races.get(uuid) != null, pendingBaseChoice.contains(uuid));
+    }
+
+    /**
+     * THE SIRE GATE — one home, every leg (Interface Law; parity audit
+     * V7 put the offer behind it, re-audit N1 puts the target picker
+     * behind it too): a turning offer may be made — and the picker
+     * that browses targets for one may be opened — only by a vampire
+     * whose sire cooldown has run out. Pure and static so the rule
+     * itself is unit-testable; RaceCommand.sireMayTurn reads it and
+     * adds the refusal wording, and every surface (text command, offer
+     * clicks, picker open) inherits the decision from here instead of
+     * re-deciding (or forgetting to).
+     */
+    public static boolean sireGateOpen(boolean vampire, boolean onCooldown) {
+        return vampire && !onCooldown;
+    }
+
+    /** The sire gate read for one player. */
+    public boolean sireGateOpen(UUID uuid) {
+        return sireGateOpen(isVampire(uuid), sireOnCooldown(uuid));
+    }
+
+    public boolean setRace(Player player, Race race, boolean giveKitIfFirst) {
+        return setRace(player, race, null, giveKitIfFirst);
+    }
+
+    /**
+     * Applies a player's own race choice (pick menu, /race select +
+     * confirm). Returns false — changing nothing — when the permanence
+     * rule refuses: a settled race with no base choice owed.
+     */
+    public boolean setRace(Player player, Race race, Subrace subrace, boolean giveKitIfFirst) {
         UUID uuid = player.getUniqueId();
         ensureLoaded(uuid);
+        if (!raceChoiceOpen(uuid)) return false;
+        return applyRace(player, race, subrace, giveKitIfFirst);
+    }
+
+    /** The admin door (/race set): the one sanctioned overwrite of a settled race. */
+    public boolean forceSetRace(Player player, Race race, Subrace subrace, boolean giveKitIfFirst) {
+        ensureLoaded(player.getUniqueId());
+        return applyRace(player, race, subrace, giveKitIfFirst);
+    }
+
+    private boolean applyRace(Player player, Race race, Subrace subrace, boolean giveKitIfFirst) {
+        UUID uuid = player.getUniqueId();
         touch(uuid);
         races.put(uuid, race);
         pendingBaseChoice.remove(uuid);
@@ -418,6 +494,7 @@ public class RaceManager {
             kits.put(uuid, true);
         }
         save();
+        return true;
     }
 
     /**
@@ -471,7 +548,7 @@ public class RaceManager {
 
     public String effectiveRaceId(UUID uuid) {
         Race r = getEffectiveRace(uuid);
-        return r == null ? null : r.name().toLowerCase(java.util.Locale.ROOT);
+        return r == null ? null : r.name().toLowerCase(Locale.ROOT);
     }
 
     /** Bespoke variant id ("CURSED_TREANT"/"BLOOD_DEMON") or null. */
@@ -732,8 +809,18 @@ public class RaceManager {
 
     // --------------------------------------------------------------- turning
 
-    public void createOffer(UUID target, UUID sire, long expiresAt) {
-        offers.put(target, new TurningOffer(sire, expiresAt));
+    private long offerSequence = 0;
+
+    /**
+     * Installs a fresh offer for the target, superseding any standing
+     * one, and returns it — the caller hands the returned instance to
+     * the prompt, so the prompt (and its close-decline) is bound to
+     * THIS offer, not merely to its sire (1.4.11, NEW-1).
+     */
+    public TurningOffer createOffer(UUID target, UUID sire, long expiresAt) {
+        TurningOffer offer = new TurningOffer(sire, expiresAt, ++offerSequence);
+        offers.put(target, offer);
+        return offer;
     }
 
     public TurningOffer offerOf(UUID target) {
@@ -821,23 +908,24 @@ public class RaceManager {
                 System.currentTimeMillis(), accidentalWindowMillis());
     }
 
-    /** Records one suffered feeding (player victim), pruning out-of-window stamps. */
-    public void recordExposure(UUID victim, long whenMillis) {
-        ensureLoaded(victim);
-        java.util.List<Long> list = exposures.computeIfAbsent(victim, k -> new ArrayList<>());
+    /** Appends one feeding stamp to a victim's list, pruning stamps outside the accidental window. */
+    private void appendExposure(List<Long> list, long whenMillis) {
         list.add(whenMillis);
         long cutoff = whenMillis - accidentalWindowMillis();
         list.removeIf(ts -> ts <= cutoff);
+    }
+
+    /** Records one suffered feeding (player victim), pruning out-of-window stamps. */
+    public void recordExposure(UUID victim, long whenMillis) {
+        ensureLoaded(victim);
+        appendExposure(exposures.computeIfAbsent(victim, k -> new ArrayList<>()), whenMillis);
         touch(victim);
         save();
     }
 
     public void recordCitizenExposure(UUID citizenId, long whenMillis) {
         ensureCitizenLoaded(citizenId);
-        java.util.List<Long> list = citizenExposures.computeIfAbsent(citizenId, k -> new ArrayList<>());
-        list.add(whenMillis);
-        long cutoff = whenMillis - accidentalWindowMillis();
-        list.removeIf(ts -> ts <= cutoff);
+        appendExposure(citizenExposures.computeIfAbsent(citizenId, k -> new ArrayList<>()), whenMillis);
         touchCitizen(citizenId);
         save();
     }

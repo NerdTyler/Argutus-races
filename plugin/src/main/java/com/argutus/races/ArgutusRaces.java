@@ -6,6 +6,13 @@ import com.argutus.races.hook.FaithHook;
 import com.argutus.races.hook.NpcsHook;
 import org.bukkit.plugin.java.JavaPlugin;
 
+/**
+ * Plugin entry point. Wiring order on enable: RaceManager (state) →
+ * SpellManager / MenuManager / hooks → listeners → the /race command →
+ * the EffectsEngine tick timer. On disable, all loaded records settle
+ * to their per-player files and live thralls are removed.
+ * See ARCHITECTURE.md for the full map.
+ */
 public class ArgutusRaces extends JavaPlugin {
 
     private RaceManager raceManager;

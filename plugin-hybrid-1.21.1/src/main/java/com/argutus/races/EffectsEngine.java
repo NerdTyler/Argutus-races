@@ -21,6 +21,10 @@ import java.util.UUID;
  * Runs every engine tick (default 2s). Reconciles conditional potion effects
  * and applies the slow environmental mechanics: sun damage, water acid,
  * dry-out, flight gating, photosynthesis, Verdant Presence.
+ *
+ * SPEC anchors: the per-race sheets (SPEC "Elf".."Treant"), the Vampire
+ * overlay + bespoke variants (SPEC "Subraces", "BESPOKE VARIANTS"), and
+ * the relapse ladder (FAITH-SPEC §F13.7, polled via FaithHook).
  */
 public class EffectsEngine implements Runnable {
 
@@ -298,6 +302,11 @@ public class EffectsEngine implements Runnable {
         if (player.isInWater()) return;
         if (WorldState.isRainingOn(player)) return;
         if (player.getInventory().getHelmet() != null) return;
+        applySunDamage(player);
+    }
+
+    /** The shared sun-damage tail: configured per-tick damage, softened by a failed cure. */
+    private void applySunDamage(Player player) {
         double dmg = plugin.getConfig().getDouble("vampire.sun-damage-per-tick", 1.0)
                 * plugin.getRaceManager().sunDamageFactor(player.getUniqueId());
         if (dmg > 0) player.damage(dmg);
@@ -317,9 +326,7 @@ public class EffectsEngine implements Runnable {
         if (player.isInWater() && plugin.getRaceManager().isWarded(player.getUniqueId())) return;
         if (WorldState.isRainingOn(player)) return;
         if (player.getInventory().getHelmet() != null) return;
-        double dmg = plugin.getConfig().getDouble("vampire.sun-damage-per-tick", 1.0)
-                * plugin.getRaceManager().sunDamageFactor(player.getUniqueId());
-        if (dmg > 0) player.damage(dmg);
+        applySunDamage(player);
     }
 
     /**
@@ -491,12 +498,17 @@ public class EffectsEngine implements Runnable {
         int accumulated = photoSeconds.getOrDefault(uuid, 0) + 2;
         if (accumulated >= per) {
             accumulated = 0;
-            if (player.getFoodLevel() < 20) {
-                player.setFoodLevel(player.getFoodLevel() + 1);
-                player.setSaturation(Math.min(player.getFoodLevel(), player.getSaturation() + 0.5f));
-            }
+            refillOneFood(player);
         }
         photoSeconds.put(uuid, accumulated);
+    }
+
+    /** One food point plus its saturation cap — the feeding step both treant sheets share. */
+    private void refillOneFood(Player player) {
+        if (player.getFoodLevel() < 20) {
+            player.setFoodLevel(player.getFoodLevel() + 1);
+            player.setSaturation(Math.min(player.getFoodLevel(), player.getSaturation() + 0.5f));
+        }
     }
 
     /**
@@ -518,12 +530,17 @@ public class EffectsEngine implements Runnable {
         int accumulated = photoSeconds.getOrDefault(uuid, 0) + 2;
         if (SubraceLogic.feedingTickDue(accumulated, per)) {
             accumulated = 0;
-            if (player.getFoodLevel() < 20) {
-                player.setFoodLevel(player.getFoodLevel() + 1);
-                player.setSaturation(Math.min(player.getFoodLevel(), player.getSaturation() + 0.5f));
-            }
+            refillOneFood(player);
         }
         photoSeconds.put(uuid, accumulated);
+    }
+
+    /** One random block in the presence radius (x/z within radius, y within ±2 of the player). */
+    private Block randomBlockNear(Location center, int radius) {
+        int dx = random.nextInt(radius * 2 + 1) - radius;
+        int dz = random.nextInt(radius * 2 + 1) - radius;
+        int dy = random.nextInt(5) - 2;
+        return center.clone().add(dx, dy, dz).getBlock();
     }
 
     /**
@@ -539,10 +556,7 @@ public class EffectsEngine implements Runnable {
         Location center = player.getLocation();
 
         for (int i = 0; i < perTick; i++) {
-            int dx = random.nextInt(radius * 2 + 1) - radius;
-            int dz = random.nextInt(radius * 2 + 1) - radius;
-            int dy = random.nextInt(5) - 2;
-            Block block = center.clone().add(dx, dy, dz).getBlock();
+            Block block = randomBlockNear(center, radius);
             if (SubraceLogic.graveBloomAdvances(block.getType().name())
                     && block.getBlockData() instanceof Ageable ageable) {
                 if (ageable.getAge() < ageable.getMaximumAge()) {
@@ -570,10 +584,7 @@ public class EffectsEngine implements Runnable {
         Location center = player.getLocation();
 
         for (int i = 0; i < perTick; i++) {
-            int dx = random.nextInt(radius * 2 + 1) - radius;
-            int dz = random.nextInt(radius * 2 + 1) - radius;
-            int dy = random.nextInt(5) - 2;
-            Block block = center.clone().add(dx, dy, dz).getBlock();
+            Block block = randomBlockNear(center, radius);
             if (block.getBlockData() instanceof Ageable ageable) {
                 if (ageable.getAge() < ageable.getMaximumAge()) {
                     ageable.setAge(ageable.getAge() + 1);

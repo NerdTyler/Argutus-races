@@ -36,6 +36,12 @@ import java.util.Map;
 import java.util.Random;
 import java.util.UUID;
 
+/**
+ * Signature actives (SPEC "Spells"): one cast slot per player — a carried
+ * Vampire subrace puts Summon Thrall in the slot, whatever the base race's
+ * own active is. Also owns the thrall lifecycle (spawn, tick, release) and
+ * the cast-adjacent runtime state (cooldowns, Dive Bomb, Halfling vanish).
+ */
 public class SpellManager implements Listener {
 
     private final ArgutusRaces plugin;
@@ -73,11 +79,30 @@ public class SpellManager implements Listener {
         tryCast(player);
     }
 
+    /**
+     * The no-race cast refusal (NEW-A, 1.4.13): one wording for all
+     * three cast entries — the hub Cast click, /race spell, and the
+     * sneak + right-click gesture. It points the way the shipped
+     * graph points: at the Choose Your Race door on the race hub,
+     * the direction NEW-2 (1.4.11) established for the hub Cast
+     * item's lore. The pre-L1 pointer ("/race menu") survived here
+     * after that lore was fixed — on the very refusal the hub's own
+     * Cast click produces — so the GUI-context refusal taught the
+     * text door while the on-screen door sat one slot away.
+     * "/race hub" is named because two of the three entries (gesture,
+     * text) start with no screen open; the hub is where the door
+     * lives. Static and Bukkit-free so the wording is unit-testable,
+     * like MenuManager.castNoRaceLore.
+     */
+    static String noRaceCastRefusal() {
+        return "Pick a race first — the Choose Your Race door on the race hub (/race hub) opens the picker.";
+    }
+
     /** The /race spell entry point — the same cast path as the interact gesture. */
     public void tryCast(Player player) {
         Race race = plugin.getRaceManager().getRace(player);
         if (race == null && !plugin.getRaceManager().isVampire(player)) {
-            player.sendActionBar(Component.text("Pick a race first - /race menu", NamedTextColor.GOLD));
+            player.sendActionBar(Component.text(noRaceCastRefusal(), NamedTextColor.GOLD));
             return;
         }
 
@@ -380,10 +405,9 @@ public class SpellManager implements Listener {
         // One active summon per vampire: recasting replaces it.
         UUID old = thrallByOwner.remove(vampire.getUniqueId());
         if (old != null) {
-            ThrallInfo info = thralls.remove(old);
+            thralls.remove(old);
             Entity oldEntity = Bukkit.getEntity(old);
             if (oldEntity != null) oldEntity.remove();
-            if (info != null) { /* nothing else to clean */ }
         }
 
         List<String> poolNames = cfg.getStringList("vampire.spell.pool");

@@ -27,6 +27,13 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
+/**
+ * The /race text leg (Interface Law: same data, same rules as the
+ * MenuManager GUI leg — gates live in RaceManager, this class only
+ * parses, confirms, and reports). Also carries the shared info-line
+ * builders the hub renders (perks, cure, ritual) so both legs print
+ * the same words.
+ */
 public class RaceCommand implements CommandExecutor, TabCompleter {
 
     private final ArgutusRaces plugin;
@@ -71,15 +78,17 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
     private boolean handleHelp(CommandSender sender) {
         sender.sendMessage(Component.text("=== Argutus Races ===", NamedTextColor.GOLD));
         sender.sendMessage(Component.text("/race menu", NamedTextColor.YELLOW)
-                .append(Component.text(" - open the race picker (GUI)", NamedTextColor.GRAY)));
+                .append(Component.text(" - open the race picker (GUI; once settled it takes you to the hub instead)", NamedTextColor.GRAY)));
+        sender.sendMessage(Component.text("/race hub", NamedTextColor.YELLOW)
+                .append(Component.text(" - the race hub GUI: identity, perks, cast, cure, lineage, turning, the rite — your home screen", NamedTextColor.GRAY)));
         sender.sendMessage(Component.text("/race select <race> [vampire]", NamedTextColor.YELLOW)
                 .append(Component.text(" - stage a race choice; /race confirm applies it", NamedTextColor.GRAY)));
         sender.sendMessage(Component.text("/race perks", NamedTextColor.YELLOW)
                 .append(Component.text(" - your race's traits (incl. subrace)", NamedTextColor.GRAY)));
         sender.sendMessage(Component.text("/race info [player]", NamedTextColor.YELLOW)
-                .append(Component.text(" - race, subrace, effective race, lineage", NamedTextColor.GRAY)));
+                .append(Component.text(" - race, subrace, effective race, lineage (another player's: admin)", NamedTextColor.GRAY)));
         sender.sendMessage(Component.text("/race spell", NamedTextColor.YELLOW)
-                .append(Component.text(" - cast your signature ability (left-click also works)", NamedTextColor.GRAY)));
+                .append(Component.text(" - cast your signature ability (or sneak + right-click, empty main hand)", NamedTextColor.GRAY)));
         sender.sendMessage(Component.text("/race turn [player]", NamedTextColor.YELLOW)
                 .append(Component.text(" - offer the turning (vampires; no target = the citizen you face)", NamedTextColor.GRAY)));
         sender.sendMessage(Component.text("/race ritual [confirm]", NamedTextColor.YELLOW)
@@ -89,9 +98,7 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
         sender.sendMessage(Component.text("/race cure", NamedTextColor.YELLOW)
                 .append(Component.text(" - how the Vampire subrace is lifted (faith rite)", NamedTextColor.GRAY)));
         sender.sendMessage(Component.text("/race status [player]", NamedTextColor.YELLOW)
-                .append(Component.text(" - onset stage, feeding exposure, blessing, lineage (same data as /race hub)", NamedTextColor.GRAY)));
-        sender.sendMessage(Component.text("/race hub", NamedTextColor.YELLOW)
-                .append(Component.text(" - the race hub GUI: identity, onset, exposure, blessing, lineage", NamedTextColor.GRAY)));
+                .append(Component.text(" - onset stage, feeding exposure, blessing, lineage (same data as /race hub; another player's: admin)", NamedTextColor.GRAY)));
         if (sender.hasPermission("argutusraces.admin")) {
             sender.sendMessage(Component.text("/race set <player> <race> [vampire]", NamedTextColor.YELLOW)
                     .append(Component.text(" - admin: set a player's race (and subrace)", NamedTextColor.GRAY)));
@@ -181,10 +188,24 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
             player.sendMessage(Component.text("You already have a race — choices are permanent.", NamedTextColor.RED));
             return true;
         }
-        manager().setRace(player, staged.race(), staged.subrace(), true);
+        if (!manager().setRace(player, staged.race(), staged.subrace(), true)) {
+            // The manager's permanence backstop refused (audit V1) — the
+            // pre-check above normally catches this first; both legs now
+            // stand behind the same manager rule either way.
+            manager().clearStaged(player.getUniqueId());
+            player.sendMessage(Component.text("You already have a race — choices are permanent.", NamedTextColor.RED));
+            return true;
+        }
         player.sendMessage(Component.text(
                 "You are now a " + manager().displayNameOf(player.getUniqueId()) + "!",
                 manager().colorOf(player.getUniqueId())));
+        // GUI-flow L1: the success message names the hub, as the GUI
+        // confirm's does — it is the screen/text home for everything
+        // the player uses next (perks, cast, cure, lineage, turning).
+        player.sendMessage(Component.text(
+                "Your race hub is your home from here: /race hub — perks, the cure, "
+                        + "turning and the rite live there.",
+                NamedTextColor.GRAY));
         if (staged.subrace() != null) {
             player.sendMessage(Component.text(
                     "The Vampire subrace rides with you. Summon Thrall holds your signature slot; "
@@ -207,46 +228,83 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
         }
         player.sendMessage(Component.text("=== " + manager().displayNameOf(player.getUniqueId())
                 + " ===", manager().colorOf(player.getUniqueId())));
-        player.sendMessage(Component.text(race.getTagline(), NamedTextColor.GRAY));
-        player.sendMessage(Component.text("Ability: " + manager().spellNameOf(player.getUniqueId())
-                + " — " + (manager().isVampire(player)
-                        ? Subrace.VAMPIRE.getSignatureSpellDesc() : race.getSpellDesc()), NamedTextColor.AQUA));
-        for (String pro : race.getPros()) {
-            player.sendMessage(Component.text("+ " + pro, NamedTextColor.GREEN));
-        }
-        for (String con : race.getCons()) {
-            player.sendMessage(Component.text("- " + con, NamedTextColor.RED));
-        }
-        if (manager().isVampire(player)) {
-            player.sendMessage(Component.text("--- Vampire subrace (the package rides on top) ---", NamedTextColor.DARK_RED));
-            for (String line : List.of(
-                    "Sun burns you in open sky (shade, water, rain or a helmet shelter you)",
-                    "Beds refuse you; phantoms never hunt you",
-                    "Night: Strength I, Speed I, Night Vision — always-on in the Nether",
-                    "Right-click a living creature to drink: blood feeds, food counts half",
-                    "Melee hits steal life; mobs ignore you unless you provoke them",
-                    "Signature slot: Summon Thrall replaces your base race's active")) {
-                player.sendMessage(Component.text(line, NamedTextColor.GRAY));
-            }
-            String variant = manager().variantOf(player.getUniqueId());
-            if ("CURSED_TREANT".equals(variant)) {
-                player.sendMessage(Component.text("CURSED TREANT: you feed on moonlight and blood — food is nothing. "
-                        + "Grave Bloom replaces Verdant Presence; rain still mends you; the sun axis is lost outright.",
-                        NamedTextColor.DARK_GREEN));
-            } else if ("BLOOD_DEMON".equals(variant)) {
-                long warnSecs = plugin.getConfig().getLong("blood-demon.ward-warn-seconds", 30L);
-                player.sendMessage(Component.text("BLOOD DEMON: the sun burns you (it is not fire — your immunity "
-                        + "does not apply); lava is your free refuge; drinking blood raises the BLOOD-WARD — "
-                        + plugin.getConfig().getLong("blood-demon.ward-minutes", 5L)
-                        + " minutes of water tolerance, warned " + warnSecs + "s before it fades. "
-                        + "In the Nether your night package never sleeps.", NamedTextColor.DARK_PURPLE));
-            }
-            player.sendMessage(Component.text("Cure: a faith rite at a church only (/race cure) — provisional until confirmed by pilgrimage (R49).", NamedTextColor.GOLD));
+        for (String line : perksLines(player)) {
+            player.sendMessage(Component.text(line, perksLineColor(line)));
         }
         return true;
     }
 
+    /** The text leg's per-line colors for the shared perks lines. */
+    private static NamedTextColor perksLineColor(String line) {
+        if (line.startsWith("Ability: ")) return NamedTextColor.AQUA;
+        if (line.startsWith("+ ")) return NamedTextColor.GREEN;
+        if (line.startsWith("- ")) return NamedTextColor.RED;
+        if (line.startsWith("--- ")) return NamedTextColor.DARK_RED;
+        if (line.startsWith("CURSED TREANT")) return NamedTextColor.DARK_GREEN;
+        if (line.startsWith("BLOOD DEMON")) return NamedTextColor.DARK_PURPLE;
+        if (line.startsWith("Cure: ")) return NamedTextColor.GOLD;
+        return NamedTextColor.GRAY;
+    }
+
+    /**
+     * The perks readout lines — tagline, ability, pros/cons, the vampire
+     * package and variant notes — for the player's CURRENT race. Text
+     * surface (/race perks); the hub's Perks item mirrors these verbatim
+     * (Interface Law parity, audit V2 — same pattern as ritualInfoLines).
+     * Caller guarantees the player has a race.
+     */
+    public List<String> perksLines(Player player) {
+        Race race = manager().getRace(player);
+        List<String> lines = new ArrayList<>();
+        lines.add(race.getTagline());
+        lines.add("Ability: " + manager().spellNameOf(player.getUniqueId())
+                + " — " + (manager().isVampire(player)
+                        ? Subrace.VAMPIRE.getSignatureSpellDesc() : race.getSpellDesc()));
+        for (String pro : race.getPros()) lines.add("+ " + pro);
+        for (String con : race.getCons()) lines.add("- " + con);
+        if (manager().isVampire(player)) {
+            lines.add("--- Vampire subrace (the package rides on top) ---");
+            lines.add("Sun burns you in open sky (shade, water, rain or a helmet shelter you)");
+            lines.add("Beds refuse you; phantoms never hunt you");
+            lines.add("Night: Strength I, Speed I, Night Vision — always-on in the Nether");
+            lines.add("Right-click a living creature to drink: blood feeds, food counts half");
+            lines.add("Melee hits steal life; mobs ignore you unless you provoke them");
+            lines.add("Signature slot: Summon Thrall replaces your base race's active");
+            String variant = manager().variantOf(player.getUniqueId());
+            if ("CURSED_TREANT".equals(variant)) {
+                lines.add("CURSED TREANT: you feed on moonlight and blood — food is nothing. "
+                        + "Grave Bloom replaces Verdant Presence; rain still mends you; the sun axis is lost outright.");
+            } else if ("BLOOD_DEMON".equals(variant)) {
+                long warnSecs = plugin.getConfig().getLong("blood-demon.ward-warn-seconds", 30L);
+                lines.add("BLOOD DEMON: the sun burns you (it is not fire — your immunity "
+                        + "does not apply); lava is your free refuge; drinking blood raises the BLOOD-WARD — "
+                        + plugin.getConfig().getLong("blood-demon.ward-minutes", 5L)
+                        + " minutes of water tolerance, warned " + warnSecs + "s before it fades. "
+                        + "In the Nether your night package never sleeps.");
+            }
+            lines.add("Cure: a faith rite at a church only (/race cure) — provisional until confirmed by pilgrimage (R49).");
+        }
+        return lines;
+    }
+
     // ------------------------------------------------------------------ info
+
+    /**
+     * View gate for another player's data (Interface Law, parity audit
+     * V4): the hub GUI renders only the opener's own data, so the text
+     * leg matches it — a player reads their OWN info/status freely, and
+     * reading someone else's needs argutusraces.admin. Console (RCON) is
+     * the op surface and keeps its access. Returns true when allowed.
+     */
+    private boolean mayViewOther(CommandSender sender, Player target) {
+        if (sender instanceof Player sp && !sp.getUniqueId().equals(target.getUniqueId())
+                && !sender.hasPermission("argutusraces.admin")) {
+            sender.sendMessage(Component.text("Viewing another player's race data needs the "
+                    + "argutusraces.admin permission.", NamedTextColor.RED));
+            return false;
+        }
+        return true;
+    }
 
     private boolean handleInfo(CommandSender sender, String[] args) {
         Player target;
@@ -256,6 +314,7 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
                 sender.sendMessage(Component.text("Player not found: " + args[1], NamedTextColor.RED));
                 return true;
             }
+            if (!mayViewOther(sender, target)) return true;
         } else if (sender instanceof Player p) {
             target = p;
         } else {
@@ -340,15 +399,7 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
             sender.sendMessage(Component.text("Only players can turn others.", NamedTextColor.RED));
             return true;
         }
-        if (!manager().isVampire(sire)) {
-            sire.sendMessage(Component.text("Only vampires can turn others.", NamedTextColor.RED));
-            return true;
-        }
-        if (manager().sireOnCooldown(sire.getUniqueId())) {
-            sire.sendMessage(Component.text("Your blood is spent — you can offer a turning again in "
-                    + manager().sireCooldownRemainingSeconds(sire.getUniqueId()) + "s.", NamedTextColor.GRAY));
-            return true;
-        }
+        if (!sireMayTurn(sire)) return true;
         if (args.length >= 2) {
             Player target = Bukkit.getPlayerExact(args[1]);
             if (target == null) {
@@ -358,6 +409,61 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
             return offerTurningToPlayer(sire, target);
         }
         return offerTurningToCitizen(sire);
+    }
+
+    /**
+     * The sire-side gates every turning offer stands behind — one home
+     * for the text and GUI legs. The decision itself is
+     * RaceManager.sireGateOpen; this method adds the refusal wording,
+     * in the gate's own order (not a vampire first, then cooldown).
+     */
+    private boolean sireMayTurn(Player sire) {
+        boolean vampire = manager().isVampire(sire);
+        boolean onCooldown = manager().sireOnCooldown(sire.getUniqueId());
+        if (RaceManager.sireGateOpen(vampire, onCooldown)) return true;
+        if (!vampire) {
+            sire.sendMessage(Component.text("Only vampires can turn others.", NamedTextColor.RED));
+        } else {
+            sire.sendMessage(Component.text("Your blood is spent — you can offer a turning again in "
+                    + manager().sireCooldownRemainingSeconds(sire.getUniqueId()) + "s.", NamedTextColor.GRAY));
+        }
+        return false;
+    }
+
+    /**
+     * GUI surface of /race turn <player> (Interface Law parity, audit
+     * V7): the hub's target picker lands here — the same sire gates, then
+     * the same offer path the text command runs, with every per-target
+     * check (self, already vampire, no base race, already turning,
+     * range, hunger) re-run at click time inside offerTurningToPlayer.
+     */
+    public boolean guiOfferTurningToPlayer(Player sire, Player target) {
+        if (!sireMayTurn(sire)) return true;
+        return offerTurningToPlayer(sire, target);
+    }
+
+    /**
+     * GUI surface of no-arg /race turn (Interface Law parity, audit V8):
+     * the hub's citizen button lands here — the same sire gates, then the
+     * same faced-citizen path, ray-traced at click time (opening the hub
+     * never moves the sire's eyes). The audit floated a documented
+     * exemption for this surface; Tyler's "fix them all" (2026-11-29)
+     * overrode it, so the GUI leg is built.
+     */
+    public boolean guiOfferTurningToCitizen(Player sire) {
+        if (!sireMayTurn(sire)) return true;
+        return offerTurningToCitizen(sire);
+    }
+
+    /**
+     * The turn picker's open gate (Interface Law parity, re-audit N1):
+     * the picker browses other players with their race state as lore,
+     * so it opens behind the same sire gates as the offer itself — a
+     * non-vampire or a sire on cooldown gets sireMayTurn's refusal
+     * wording and never sees the candidate list.
+     */
+    public boolean guiMayOpenTurnPicker(Player sire) {
+        return sireMayTurn(sire);
     }
 
     private boolean sireCanPayNow(Player sire) {
@@ -400,8 +506,12 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
         }
         long expiry = System.currentTimeMillis()
                 + cfg.getLong("subrace.turning.offer-expire-seconds", 60L) * 1000L;
-        manager().createOffer(target.getUniqueId(), sire.getUniqueId(), expiry);
-        plugin.getMenuManager().openTurningPrompt(target, sire.getUniqueId());
+        // 1.4.11 (NEW-1): the prompt is opened on the offer INSTANCE
+        // createOffer installed, so its close-decline is bound to this
+        // offer — a re-offer supersedes cleanly instead of being
+        // declined by the stale prompt it replaces.
+        RaceManager.TurningOffer offer = manager().createOffer(target.getUniqueId(), sire.getUniqueId(), expiry);
+        plugin.getMenuManager().openTurningPrompt(target, offer);
         target.sendMessage(Component.text(sire.getName() + " offers you the turning. The prompt states what "
                 + "it costs you — /race accept or /race decline.", NamedTextColor.DARK_RED));
         sire.sendMessage(Component.text("You offer " + target.getName() + " the turning. It is theirs to "
@@ -764,16 +874,44 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
                 : "Blessing: none — feedings roll at full risk. A temple blessing (Faith rite) is the defense.",
                 blessed ? NamedTextColor.AQUA : NamedTextColor.GRAY));
         UUID sire = manager.sireOf(uuid);
+        String sireDisplay = null;
+        boolean accidental = false, ritual = false, cured = false;
         if (sire != null) {
             var lineage = manager.lineageOf(uuid);
             String sireName = Bukkit.getOfflinePlayer(sire).getName();
-            sender.sendMessage(Component.text("Lineage sire: " + (sireName == null ? sire.toString() : sireName)
-                    + (lineage != null && lineage.accidental ? " (ACCIDENTAL)" : "")
-                    + (lineage != null && lineage.ritual ? " (RITUAL — self-turned, Door 4)" : "")
-                    + (lineage != null && lineage.cured ? " (cured once — provisional until confirmed, R49)" : ""),
-                    NamedTextColor.DARK_RED));
-            sender.sendMessage(Component.text("Progeny turned: " + manager.progenyCount(uuid), NamedTextColor.DARK_RED));
+            sireDisplay = sireName == null ? sire.toString() : sireName;
+            accidental = lineage != null && lineage.accidental;
+            ritual = lineage != null && lineage.ritual;
+            cured = lineage != null && lineage.cured;
         }
+        for (String line : lineageStatusLines(sireDisplay, accidental, ritual, cured,
+                manager.progenyCount(uuid))) {
+            sender.sendMessage(Component.text(line, NamedTextColor.DARK_RED));
+        }
+    }
+
+    /**
+     * The status lineage lines (full-audit F-1, 1.4.9): the sire line
+     * when a sire is recorded, and the progeny count ALWAYS. The hub
+     * prints the count in both of its lineage branches and /race info
+     * prints it sire-or-not; this text leg used to nest the count
+     * inside the sire block, so a Door-1 vampire (race selection
+     * writes no lineage entry, so sireOf is null) who sired progeny
+     * via Door 2 saw the count in the hub and nothing here — the
+     * shared line set is now one rule: progeny is not sire-gated.
+     * Pure and Bukkit-free so the rule itself is unit-testable.
+     */
+    static List<String> lineageStatusLines(String sireDisplay, boolean accidental, boolean ritual,
+                                           boolean cured, int progeny) {
+        List<String> lines = new ArrayList<>();
+        if (sireDisplay != null) {
+            lines.add("Lineage sire: " + sireDisplay
+                    + (accidental ? " (ACCIDENTAL)" : "")
+                    + (ritual ? " (RITUAL — self-turned, Door 4)" : "")
+                    + (cured ? " (cured once — provisional until confirmed, R49)" : ""));
+        }
+        lines.add("Progeny turned: " + progeny);
+        return lines;
     }
 
     private boolean handleStatus(CommandSender sender, String[] args) {
@@ -784,6 +922,7 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
                 sender.sendMessage(Component.text("Player not found: " + args[1], NamedTextColor.RED));
                 return true;
             }
+            if (!mayViewOther(sender, target)) return true;
         } else if (sender instanceof Player p) {
             target = p;
         } else {
@@ -869,20 +1008,33 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
         }
         // The cure is a FAITH RITE and lives in ArgutusFaith (modularity law:
         // Races without Faith installed has NO cure — stated in config too).
-        player.sendMessage(Component.text("=== The Cure ===", NamedTextColor.GOLD));
-        player.sendMessage(Component.text("Vampirism lifts only by a faith rite at a church — there is no "
-                + "crafted cure and no other door.", NamedTextColor.GRAY));
-        player.sendMessage(Component.text("Stand at a temple of a faith willing to cure (Undeath/Death faiths "
-                + "refuse; Sun faiths cure as mission), with a priest of that faith, and use /faith cure.",
-                NamedTextColor.GRAY));
-        player.sendMessage(Component.text("The rite scales with your vampire age: shrine for the fresh, temple "
-                + "for the established, cathedral for the ancient — and a cathedral rite can fail, leaving "
-                + "the sun softened but the curse intact.", NamedTextColor.GRAY));
-        player.sendMessage(Component.text("The cure is PROVISIONAL (R49): it seals only when you complete the "
-                + "confirmation pilgrimage to a holy site of the curing faith before the deadline. Miss it and "
-                + "the sickness relapses in stages — fully relapsed, only a fresh cure starts the cycle over.",
-                NamedTextColor.GOLD));
+        List<String> lines = cureInfoLines();
+        for (int i = 0; i < lines.size(); i++) {
+            boolean gold = i == 0 || i == lines.size() - 1;
+            player.sendMessage(Component.text(lines.get(i), gold ? NamedTextColor.GOLD : NamedTextColor.GRAY));
+        }
         return true;
+    }
+
+    /**
+     * The cure explanation lines. Text surface (/race cure); the hub's
+     * Cure item mirrors these verbatim (Interface Law parity, audit V9 —
+     * same pattern as ritualInfoLines), so a GUI-only player can learn
+     * how vampirism is lifted without typing the command.
+     */
+    public List<String> cureInfoLines() {
+        return List.of(
+                "=== The Cure ===",
+                "Vampirism lifts only by a faith rite at a church — there is no "
+                        + "crafted cure and no other door.",
+                "Stand at a temple of a faith willing to cure (Undeath/Death faiths "
+                        + "refuse; Sun faiths cure as mission), with a priest of that faith, and use /faith cure.",
+                "The rite scales with your vampire age: shrine for the fresh, temple "
+                        + "for the established, cathedral for the ancient — and a cathedral rite can fail, leaving "
+                        + "the sun softened but the curse intact.",
+                "The cure is PROVISIONAL (R49): it seals only when you complete the "
+                        + "confirmation pilgrimage to a holy site of the curing faith before the deadline. Miss it and "
+                        + "the sickness relapses in stages — fully relapsed, only a fresh cure starts the cycle over.");
     }
 
     // ------------------------------------------------------------------- set
@@ -911,7 +1063,7 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
             sender.sendMessage(Component.text("Unknown race: " + args[2], NamedTextColor.RED));
             return true;
         }
-        manager().setRace(target, race, null, true);
+        manager().forceSetRace(target, race, null, true);
         if (args.length >= 4 && args[3].equalsIgnoreCase("vampire")) {
             manager().grantSubrace(target.getUniqueId(), Subrace.VAMPIRE,
                     SubraceLogic.GrantSource.ADMIN, null);
@@ -962,8 +1114,17 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
                     addIfMatches(out, "vampire", args[1]);
                 }
                 case "ritual" -> addIfMatches(out, "confirm", args[1]);
-                case "info", "turn", "cure", "set", "status", "accident" -> {
+                case "info", "turn", "set", "status", "accident" -> {
                     for (Player p : Bukkit.getOnlinePlayers()) addIfMatches(out, p.getName(), args[1]);
+                }
+                case "cure" -> {
+                    // Only the admin handler honors the player argument
+                    // (handleCure); offering names to everyone else would
+                    // complete an argument their command silently ignores
+                    // (parity audit V10).
+                    if (sender.hasPermission("argutusraces.admin")) {
+                        for (Player p : Bukkit.getOnlinePlayers()) addIfMatches(out, p.getName(), args[1]);
+                    }
                 }
                 default -> {
                 }

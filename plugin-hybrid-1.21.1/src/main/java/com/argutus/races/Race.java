@@ -5,6 +5,7 @@ import org.bukkit.Material;
 
 import java.util.Locale;
 
+/** The eleven base races (SPEC race sheets): display data, signature spell, perk/weakness lines. */
 public enum Race {
     HUMAN("Human", NamedTextColor.WHITE, Material.PLAYER_HEAD, "Rally",
             "Heal 6 HP and gain Speed I for 10s. (90s cooldown)",
