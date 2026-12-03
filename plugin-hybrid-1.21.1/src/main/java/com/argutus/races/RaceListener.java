@@ -5,9 +5,15 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
+import org.bukkit.GameRule;
 import org.bukkit.Material;
 import org.bukkit.Particle;
 import org.bukkit.Sound;
+import org.bukkit.World;
+import org.bukkit.block.Block;
+import org.bukkit.block.data.type.Bed;
+import org.bukkit.event.block.Action;
+import org.bukkit.event.world.TimeSkipEvent;
 import org.bukkit.entity.AreaEffectCloud;
 import org.bukkit.entity.ArmorStand;
 import org.bukkit.entity.Entity;
@@ -29,8 +35,10 @@ import org.bukkit.event.entity.EntityTargetLivingEntityEvent;
 import org.bukkit.event.entity.FoodLevelChangeEvent;
 import org.bukkit.event.entity.PotionSplashEvent;
 import org.bukkit.event.player.PlayerBedEnterEvent;
+import org.bukkit.event.player.PlayerBedLeaveEvent;
 import org.bukkit.event.player.PlayerExpChangeEvent;
 import org.bukkit.event.player.PlayerInteractEntityEvent;
+import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
@@ -40,6 +48,7 @@ import org.bukkit.inventory.meta.PotionMeta;
 import org.bukkit.potion.PotionType;
 import org.bukkit.projectiles.ProjectileSource;
 
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Random;
@@ -140,6 +149,7 @@ public class RaceListener implements Listener {
         manager().handleQuit(event.getPlayer());
         plugin.getSpellManager().clearPlayerState(event.getPlayer().getUniqueId());
         feedCooldowns.remove(event.getPlayer().getUniqueId());
+        managedSleeps.remove(event.getPlayer().getUniqueId());
     }
 
     // ----------------------------------------------------------------- chat
@@ -241,15 +251,256 @@ public class RaceListener implements Listener {
 
     // ---------------------------------------------------------------- sleep
 
+    /**
+     * Plugin-managed sleepers (1.4.18): players THIS plugin put into a
+     * bed vanilla would have refused — a vampire's day bed, a Nether
+     * bed — mapped to the decision that put them there. The TimeSkip
+     * handler reads this to know whose completed sleep a skip belongs
+     * to; bed-leave and quit clear it. SleepLogic holds the law; this
+     * section is only the event glue.
+     */
+    private final Map<UUID, SleepLogic.Decision> managedSleeps = new HashMap<>();
+
+    /** The night refusal, in the world's voice (1.4.18). */
+    private static final String VAMPIRE_NIGHT_REFUSAL =
+            "The night is yours — a vampire's rest comes only with the sun.";
+    /** The pre-1.4.18 blanket ban, kept for the vampire-day-sleep=off state. */
+    private static final String VAMPIRE_NO_SLEEP = "Vampires do not sleep.";
+    /** A forced entry the platform still refused (dead, already sleeping, broken bed). */
+    private static final String BED_REJECTS = "The bed rejects you.";
+
+    private boolean vampireForSleep(Player player) {
+        // The sleep axis belongs to the subrace (conflict table): ANY
+        // vampire, whatever their base race. Stage 3 THE SHADOW
+        // re-attaches this axis in relapse — under the 1.4.18 law the
+        // axis reads as the day-only window, not the old total ban, so
+        // phantom eligibility (insomnia) follows the same window.
+        return manager().isVampire(player) || manager().relapseSleepPhantom(player.getUniqueId());
+    }
+
+    /** The server's overworld: the first NORMAL world, or null if there is none. */
+    private World overworld() {
+        for (World world : Bukkit.getWorlds()) {
+            if (world.getEnvironment() == World.Environment.NORMAL) return world;
+        }
+        return null;
+    }
+
+    /**
+     * Day or night, ALWAYS off the overworld clock (Tyler's approved
+     * default): a vampire's Nether bed is gated by the sun they cannot
+     * see. Falls back to the player's own world only on a server with
+     * no overworld at all.
+     */
+    private boolean overworldDay(Player player) {
+        World world = overworld();
+        if (world == null) world = player.getWorld();
+        return SleepLogic.isDay(world.getTime(),
+                plugin.getConfig().getLong("vampire.night-start", 13000L),
+                plugin.getConfig().getLong("vampire.night-end", 23000L));
+    }
+
+    /** The configured Nether-sleep base races; an absent key means the approved defaults. */
+    private Set<Race> netherSleepRaces() {
+        var cfg = plugin.getConfig();
+        if (!cfg.contains("sleep.nether-sleep-races")) {
+            return EnumSet.of(Race.DEMON, Race.TIEFLING);
+        }
+        Set<Race> out = EnumSet.noneOf(Race.class);
+        for (String name : cfg.getStringList("sleep.nether-sleep-races")) {
+            Race race = Race.fromName(name);
+            if (race != null) out.add(race);
+        }
+        return out;
+    }
+
+    private static SleepLogic.Env envOf(World world) {
+        return switch (world.getEnvironment()) {
+            case NORMAL -> SleepLogic.Env.NORMAL;
+            case NETHER -> SleepLogic.Env.NETHER;
+            case THE_END -> SleepLogic.Env.THE_END;
+            default -> SleepLogic.Env.OTHER;
+        };
+    }
+
+    /** The one bed decision every sleep handler reads. */
+    private SleepLogic.Decision bedDecision(Player player, World world) {
+        var cfg = plugin.getConfig();
+        return SleepLogic.decideBed(
+                cfg.getBoolean("sleep.nether-beds", true),
+                cfg.getBoolean("sleep.vampire-day-sleep", true),
+                vampireForSleep(player),
+                manager().getRace(player),
+                netherSleepRaces(),
+                envOf(world),
+                overworldDay(player));
+    }
+
+    private void refuseVampire(Player player) {
+        boolean window = plugin.getConfig().getBoolean("sleep.vampire-day-sleep", true);
+        player.sendActionBar(Component.text(window ? VAMPIRE_NIGHT_REFUSAL : VAMPIRE_NO_SLEEP,
+                NamedTextColor.DARK_RED));
+    }
+
+    /** The head half of a bed (vanilla sleeps at the head; a click may land on the foot). */
+    private Block bedHead(Block block) {
+        if (block.getBlockData() instanceof Bed bed && bed.getPart() == Bed.Part.FOOT) {
+            return block.getRelative(bed.getFacing());
+        }
+        return block;
+    }
+
+    /**
+     * Put a player into a bed vanilla refused, via HumanEntity.sleep
+     * with force — the platform call that discards vanilla's day /
+     * dimension / distance verdicts (bytecode-verified on Paper
+     * 1.21.1, this variant's Minecraft version; see SPEC 1.4.18). A
+     * successful entry also sets the respawn point at the bed: rest
+     * in the Nether means waking there (vanilla's own bed flow sets
+     * it too, on the same click path). If the platform still refuses,
+     * the player is told — never left in a stuck or silent state.
+     */
+    private void forceSleep(Player player, Block bedBlock, SleepLogic.Decision kind) {
+        if (player.isSleeping() || player.isDead()) return;
+        Block head = bedHead(bedBlock);
+        if (player.sleep(head.getLocation(), true)) {
+            player.setRespawnLocation(head.getLocation(), true);
+            managedSleeps.put(player.getUniqueId(), kind);
+        } else {
+            player.sendActionBar(Component.text(BED_REJECTS, NamedTextColor.DARK_RED));
+        }
+    }
+
+    /**
+     * The front door for every forced sleep: a right-click on a bed.
+     * Cancelling the interact is what stops the Nether explosion (the
+     * blast is the bed's use outcome; a denied use never happens) and
+     * what keeps vanilla's "you can sleep only at night" off a
+     * vampire's day bed. Runs at HIGHEST with ignoreCancelled, so a
+     * protection plugin's earlier denial is honoured, never overridden.
+     */
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onBedInteract(PlayerInteractEvent event) {
+        if (event.getAction() != Action.RIGHT_CLICK_BLOCK) return;
+        if (event.getHand() != EquipmentSlot.HAND) return;
+        Block clicked = event.getClickedBlock();
+        if (clicked == null || !(clicked.getBlockData() instanceof Bed)) return;
+        Player player = event.getPlayer();
+        SleepLogic.Decision decision = bedDecision(player, clicked.getWorld());
+        switch (decision) {
+            case FORCE_VAMPIRE_DAY_SLEEP, FORCE_NETHER_REST -> {
+                event.setCancelled(true);
+                forceSleep(player, clicked, decision);
+            }
+            case REFUSE_VAMPIRE -> {
+                // Only the Nether needs the interact itself stopped:
+                // there the refusal must also prevent the explosion.
+                // The bed rejects the vampire by the hour, not the
+                // dimension. (In the overworld the bed-enter event
+                // below delivers the same refusal.)
+                if (clicked.getWorld().getEnvironment() == World.Environment.NETHER) {
+                    event.setCancelled(true);
+                    refuseVampire(player);
+                }
+            }
+            default -> {
+            }
+        }
+    }
+
     @EventHandler(ignoreCancelled = true)
     public void onBed(PlayerBedEnterEvent event) {
-        // The sleep axis belongs to the subrace (conflict table): ANY vampire
-        // cannot sleep, whatever their base race.
-        // Stage 3 THE SHADOW re-attaches this axis in relapse: no sleep,
-        // so phantom eligibility (insomnia) returns with it.
-        if (manager().isVampire(event.getPlayer()) || manager().relapseSleepPhantom(event.getPlayer().getUniqueId())) {
-            event.setCancelled(true);
-            event.getPlayer().sendActionBar(Component.text("Vampires do not sleep.", NamedTextColor.DARK_RED));
+        Player player = event.getPlayer();
+        SleepLogic.Decision decision = bedDecision(player, event.getBed().getWorld());
+        switch (decision) {
+            case REFUSE_VAMPIRE -> {
+                event.setCancelled(true);
+                refuseVampire(player);
+            }
+            case FORCE_VAMPIRE_DAY_SLEEP, FORCE_NETHER_REST -> {
+                // Backstop: the interact door normally forces entry
+                // itself. If a bed attempt still reached vanilla and
+                // was refused (an off-hand click, another plugin's
+                // doing), force it next tick — the forced entry
+                // re-fires this event with result OK and falls through.
+                PlayerBedEnterEvent.BedEnterResult result = event.getBedEnterResult();
+                if (result == PlayerBedEnterEvent.BedEnterResult.NOT_POSSIBLE_NOW
+                        || result == PlayerBedEnterEvent.BedEnterResult.NOT_POSSIBLE_HERE) {
+                    Block bed = event.getBed();
+                    Bukkit.getScheduler().runTask(plugin, () -> {
+                        if (player.isOnline()) forceSleep(player, bed, decision);
+                    });
+                }
+            }
+            default -> {
+            }
+        }
+    }
+
+    @EventHandler
+    public void onBedLeave(PlayerBedLeaveEvent event) {
+        managedSleeps.remove(event.getPlayer().getUniqueId());
+    }
+
+    /**
+     * The dusk wake (1.4.18). Vanilla's own sleep machinery decides
+     * WHEN a sleep completes — its players-sleeping-percentage rule
+     * over the sleeping world's own population, its 100-tick deep
+     * sleep, both verified against the platform (SPEC 1.4.18) — and
+     * fires this event at that moment. All this handler decides is
+     * WHERE a completed sleep lands when the sleepers are ours:
+     * an overworld skip caused by a vampire's day-sleep is re-aimed
+     * from dawn to dusk; a Nether skip caused by managed sleepers is
+     * cancelled (the Nether has no cycle to skip, and a rest must not
+     * end at 100 ticks) — except that a vampire's completed Nether
+     * day-sleep still advances the OVERWORLD to dusk and wakes them.
+     */
+    @EventHandler(ignoreCancelled = true)
+    public void onTimeSkip(TimeSkipEvent event) {
+        if (event.getSkipReason() != TimeSkipEvent.SkipReason.NIGHT_SKIP) return;
+        World world = event.getWorld();
+        boolean vampireDeep = managedDeepSleeper(world, SleepLogic.Decision.FORCE_VAMPIRE_DAY_SLEEP);
+        boolean restDeep = managedDeepSleeper(world, SleepLogic.Decision.FORCE_NETHER_REST);
+        World over = overworld();
+        boolean owDay = over != null && SleepLogic.isDay(over.getTime(),
+                plugin.getConfig().getLong("vampire.night-start", 13000L),
+                plugin.getConfig().getLong("vampire.night-end", 23000L));
+        long duskTime = plugin.getConfig().getLong("sleep.dusk-time", 13000L);
+        switch (SleepLogic.decideSkip(true, envOf(world), vampireDeep, restDeep, owDay)) {
+            case REDIRECT_TO_DUSK -> event.setSkipAmount(SleepLogic.duskSkipAmount(world.getFullTime(), duskTime));
+            case CANCEL_ONLY -> event.setCancelled(true);
+            case CANCEL_AND_ADVANCE_DUSK -> {
+                event.setCancelled(true);
+                if (over != null && Boolean.TRUE.equals(over.getGameRuleValue(GameRule.DO_DAYLIGHT_CYCLE))) {
+                    over.setFullTime(SleepLogic.duskTarget(over.getFullTime(), duskTime));
+                }
+                wakeManagedSleepers(world);
+            }
+            default -> {
+            }
+        }
+    }
+
+    /** A managed sleeper of the given kind, in this world, past vanilla's deep-sleep threshold. */
+    private boolean managedDeepSleeper(World world, SleepLogic.Decision kind) {
+        for (Map.Entry<UUID, SleepLogic.Decision> entry : managedSleeps.entrySet()) {
+            if (entry.getValue() != kind) continue;
+            Player sleeper = Bukkit.getPlayer(entry.getKey());
+            if (sleeper != null && sleeper.getWorld().equals(world)
+                    && sleeper.isSleeping() && sleeper.getSleepTicks() >= SleepLogic.DEEP_SLEEP_TICKS) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Wake every managed sleeper in a world (a cancelled skip leaves vanilla's wake-up undone). */
+    private void wakeManagedSleepers(World world) {
+        for (UUID id : new java.util.ArrayList<>(managedSleeps.keySet())) {
+            Player sleeper = Bukkit.getPlayer(id);
+            if (sleeper != null && sleeper.getWorld().equals(world) && sleeper.isSleeping()) {
+                sleeper.wakeup(false);
+            }
         }
     }
 

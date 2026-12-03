@@ -60,7 +60,7 @@ public enum Race {
             new String[]{
                     "Direct sunlight damages you over time (shade, water or a helmet protects)",
                     "Normal food restores half as much hunger",
-                    "Cannot sleep",
+                    "Sleeps only by day, never at night — a finished day-sleep wakes you at dusk",
             },
             "Night predator that drinks blood, shuns the sun, and is ignored by the undead",
             new String[]{

@@ -270,7 +270,7 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
         if (manager().isVampire(player)) {
             lines.add("--- Vampire subrace (the package rides on top) ---");
             lines.add("Sun burns you in open sky (shade, water, rain or a helmet shelter you)");
-            lines.add("Beds refuse you; phantoms never hunt you");
+            lines.add("You sleep only by day — rest runs to dusk, and Nether beds answer you; phantoms never hunt you");
             lines.add("Night: Strength I, Speed I, Night Vision — always-on in the Nether");
             lines.add("Right-click a living creature to drink: blood feeds, food counts half");
             lines.add("Melee hits steal life; mobs ignore you unless you provoke them");

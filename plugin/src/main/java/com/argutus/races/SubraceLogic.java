@@ -427,7 +427,7 @@ public final class SubraceLogic {
     /** Stage 3 THE SHADOW: the sun axis returns (sunlight harms, shade shelters). */
     public static boolean relapseSunAxis(int stage) { return clampRelapseStage(stage) >= 3; }
 
-    /** Stage 3 THE SHADOW: sleep/phantom rules re-attach (vampires do not sleep). */
+    /** Stage 3 THE SHADOW: sleep/phantom rules re-attach (the vampire sleep axis — since 1.4.18, the day-only window). */
     public static boolean relapseSleepPhantom(int stage) { return clampRelapseStage(stage) >= 3; }
 
     // ------------------------------------------------------------- migration
