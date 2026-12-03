@@ -309,7 +309,12 @@ public class EffectsEngine implements Runnable {
     private void applySunDamage(Player player) {
         double dmg = plugin.getConfig().getDouble("vampire.sun-damage-per-tick", 1.0)
                 * plugin.getRaceManager().sunDamageFactor(player.getUniqueId());
-        if (dmg > 0) player.damage(dmg);
+        if (dmg > 0) {
+            // 1.4.17: the morph runtime is told this burn is the plugin's
+            // own — it burns a morphed vampire IN form (bat shape is no
+            // sun shelter) instead of tearing the shape off.
+            player.damage(dmg);
+        }
     }
 
     /**
@@ -425,7 +430,10 @@ public class EffectsEngine implements Runnable {
         boolean wet = player.isInWater() || WorldState.isRainingOn(player);
         if (!wet) return;
         double dmg = plugin.getConfig().getDouble("demon.water-damage-per-tick", 1.0);
-        if (dmg > 0) player.damage(dmg);
+        if (dmg > 0) {
+            // 1.4.17: the plugin's own burn, like the sun's (see applySunDamage).
+            player.damage(dmg);
+        }
     }
 
     // ------------------------------------------------------------ aarakocra

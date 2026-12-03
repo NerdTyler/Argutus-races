@@ -1,0 +1,993 @@
+package com.argutus.races;
+
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
+import org.bukkit.Bukkit;
+import org.bukkit.GameMode;
+import org.bukkit.Location;
+import org.bukkit.NamespacedKey;
+import org.bukkit.Particle;
+import org.bukkit.World;
+import org.bukkit.attribute.Attribute;
+import org.bukkit.attribute.AttributeInstance;
+import org.bukkit.attribute.AttributeModifier;
+import org.bukkit.entity.Entity;
+import org.bukkit.entity.EntityType;
+import org.bukkit.entity.LivingEntity;
+import org.bukkit.entity.Mob;
+import org.bukkit.entity.Player;
+import org.bukkit.scoreboard.Scoreboard;
+import org.bukkit.scoreboard.Team;
+import org.bukkit.entity.Projectile;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.Listener;
+import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.block.BlockPlaceEvent;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.entity.EntityDamageEvent;
+import org.bukkit.event.entity.EntityTargetLivingEntityEvent;
+import org.bukkit.event.entity.PlayerDeathEvent;
+import org.bukkit.event.player.PlayerBedLeaveEvent;
+import org.bukkit.event.player.PlayerInteractEntityEvent;
+import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.inventory.EquipmentSlotGroup;
+import org.bukkit.potion.PotionEffect;
+import org.bukkit.potion.PotionEffectType;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * The morph runtime (1.4.17): who is in form, the proxy creatures, the
+ * slow hunger burn, the manifestation omens, and the church beacons.
+ * All DECISIONS live in MorphLogic/MorphForm (unit-tested); this class
+ * is the Bukkit hands.
+ *
+ * THE SHAPE: while morphed the player is invisible (hidden from every
+ * other player + an invisibility effect) and a REAL entity of the
+ * form's type is glued to their position every tick. The proxy is a
+ * genuine creature to the world — not invulnerable, not a display:
+ * vanilla AI reacts to it by its real type (zombies hunt the iron
+ * golem, an iron golem reads a blaze as hostile), and damage dealt to
+ * it ROUTES to the player, which knocks them out of form like any
+ * damage. The proxy has no AI of its own (it never wanders, burrows,
+ * or fights — the no-attack trade-off applies to the shape itself),
+ * is non-persistent, and drops nothing because it never dies: its
+ * damage is intercepted and routed before it can fall.
+ *
+ * The PLAYER is never a target: mob targeting of a morphed player is
+ * suppressed (MorphLogic.suppressMobTarget), and morphing clears the
+ * targets of every mob already hunting them.
+ *
+ * Trade-offs in form (Tyler's rulings): no attacking, no block/entity
+ * interaction; damage knocks the shape off — EXCEPT the plugin's own
+ * environmental burns (vampire sun, demon water-acid), which burn the
+ * shape WITHOUT tearing it off, so bat form is no sun shelter: the
+ * engine marks those burns (markPluginBurn) and this class honors the
+ * mark. The hunger burn is SLOW (MorphLogic.foodPointsBurned at the
+ * configured minutes-per-point); starving (food 0) drops the form.
+ * There is NO shift cooldown — flickering is allowed.
+ */
+public class MorphManager implements Listener, Runnable {
+
+    /** One live morph: the form, its proxy creature, the hunger ledger, and the form-health pool. */
+    private static final class Active {
+        final MorphForm form;
+        Entity proxy;
+        final long sinceMillis;
+        long burnedPoints;
+        /** The form-health pool (Tyler's combat ruling): the creature's vanilla HP, drained before the player's. */
+        double pool;
+        Active(MorphForm form, Entity proxy, long sinceMillis) {
+            this.form = form;
+            this.proxy = proxy;
+            this.sinceMillis = sinceMillis;
+            this.pool = form.formHealth();
+        }
+    }
+
+    /** A remembered pool: re-morphing inside the refill window restores the drained pool (no flicker-refill). */
+    private record PoolMemory(double remaining, long atMillis) {
+    }
+
+    private final ArgutusRaces plugin;
+    private final Map<UUID, Active> active = new HashMap<>();
+    private final Map<UUID, UUID> proxyOwners = new HashMap<>(); // proxy entity id -> player id
+    private final Map<String, PoolMemory> poolMemory = new HashMap<>();
+    private final Map<UUID, String> priorTeams = new HashMap<>();
+    private final Map<UUID, Long> volleyReadyAt = new HashMap<>();
+    private final Set<UUID> profileStrikes = new HashSet<>();
+    private final NamespacedKey keyRelicForm;
+    private final Set<UUID> omenServedThisSession = new HashSet<>();
+    private final NamespacedKey keyMorphSpeed;
+
+    private long tickCount = 0;
+    private List<com.argutus.races.hook.FaithHook.TempleInfo> templeSnapshot = List.of();
+    private Map<String, MorphChurchStore.ChurchEntry> churchSnapshot = Map.of();
+
+    public MorphManager(ArgutusRaces plugin) {
+        this.plugin = plugin;
+        this.keyMorphSpeed = new NamespacedKey(plugin, "morph_speed");
+        this.keyRelicForm = new NamespacedKey(plugin, "relic_form");
+    }
+
+    private RaceManager manager() {
+        return plugin.getRaceManager();
+    }
+
+    // ------------------------------------------------------------- queries
+
+    public boolean isMorphed(UUID uuid) {
+        return uuid != null && active.containsKey(uuid);
+    }
+
+    /** The live form of a morphed player (the NPC seam's read), or null. */
+    public MorphForm activeForm(UUID uuid) {
+        Active a = uuid == null ? null : active.get(uuid);
+        return a == null ? null : a.form;
+    }
+
+
+    // ------------------------------------------------------------ morph in
+
+    /**
+     * /morph — the toggle. Returns a player-facing refusal line,
+     * or null when the toggle happened (the caller stays silent; this
+     * class messages the player directly for both directions).
+     */
+    public void toggleMorph(Player player) {
+        UUID uuid = player.getUniqueId();
+        if (isMorphed(uuid)) {
+            unmorph(player, true);
+            return;
+        }
+        if (manager().formOf(uuid) == null && !manager().isVampire(uuid)) {
+            player.sendMessage(Component.text(
+                    MorphLogic.denialLine(MorphLogic.DenialKind.NO_SHAPE), NamedTextColor.GRAY));
+            return;
+        }
+        MorphForm form = manager().defaultForm(uuid);
+        if (form == null) {
+            // A locked player is always TOLD (never a silent no-op):
+            // the denial kind is pure logic — born-with-it for the
+            // giftless, the sire-line named for a blocked vampire.
+            MorphLogic.DenialKind denial = MorphLogic.denialFor(true,
+                    manager().isVampire(uuid), manager().hasLineageSire(uuid));
+            player.sendMessage(Component.text(
+                    MorphLogic.denialLine(denial), NamedTextColor.GRAY));
+            return;
+        }
+        morph(player, form);
+    }
+
+    /** /morph <form>: take a SPECIFIC earned form — or be told, per-form, why it is not yours. */
+    public void toggleMorph(Player player, MorphForm form) {
+        UUID uuid = player.getUniqueId();
+        if (isMorphed(uuid)) {
+            if (activeForm(uuid) == form) {
+                unmorph(player, true);
+            } else if (manager().canMorphForm(uuid, form)) {
+                unmorph(player, false);
+                morph(player, form);
+            } else {
+                player.sendMessage(Component.text(MorphLogic.formDenialLine(form,
+                        manager().isVampire(uuid), manager().hasLineageSire(uuid)), NamedTextColor.GRAY));
+            }
+            return;
+        }
+        if (!manager().canMorphForm(uuid, form)) {
+            player.sendMessage(Component.text(MorphLogic.formDenialLine(form,
+                    manager().isVampire(uuid), manager().hasLineageSire(uuid)), NamedTextColor.GRAY));
+            return;
+        }
+        morph(player, form);
+    }
+
+    private void morph(Player player, MorphForm form) {
+        UUID uuid = player.getUniqueId();
+        Entity proxy = spawnProxy(player, form);
+        Active created = new Active(form, proxy, System.currentTimeMillis());
+        // The pool remembers a recent draining (no flicker-refill):
+        // re-morph inside the refill window resumes the old pool.
+        PoolMemory memory = poolMemory.get(uuid + ":" + form.name());
+        long refillMillis = plugin.getConfig().getLong("morph.combat.pool-refill-seconds", 60L) * 1000L;
+        if (memory != null && System.currentTimeMillis() - memory.atMillis() < refillMillis) {
+            created.pool = Math.min(form.formHealth(), memory.remaining());
+        }
+        active.put(uuid, created);
+        if (proxy != null) proxyOwners.put(proxy.getUniqueId(), uuid);
+        hideNameTag(player);
+
+        // Invisible: hidden from every other player's client outright
+        // (armor and held items included — a potion alone would leave
+        // those floating), plus the effect as a second skin.
+        for (Player viewer : Bukkit.getOnlinePlayers()) {
+            if (!viewer.equals(player)) viewer.hidePlayer(plugin, player);
+        }
+        player.addPotionEffect(new PotionEffect(PotionEffectType.INVISIBILITY,
+                20 * 60 * 60, 0, false, false, false));
+
+        // The shape's own size (1.4.16 mechanism): the SCALE base value.
+        AttributeInstance scale = player.getAttribute(Attribute.SCALE);
+        if (scale != null) {
+            scale.setBaseValue(MorphLogic.morphScale(form, morphScaleConfig(form)));
+        }
+        // The shape's gait.
+        if (form.flies()) {
+            if (player.getGameMode() == GameMode.SURVIVAL || player.getGameMode() == GameMode.ADVENTURE) {
+                player.setAllowFlight(true);
+            }
+            player.setFlySpeed(form.flySpeed());
+        } else if (form.walkSpeedMultiplier() != 1.0) {
+            AttributeInstance speed = player.getAttribute(Attribute.MOVEMENT_SPEED);
+            if (speed != null) {
+                removeMorphSpeed(speed);
+                speed.addModifier(new AttributeModifier(keyMorphSpeed,
+                        form.walkSpeedMultiplier() - 1.0,
+                        AttributeModifier.Operation.MULTIPLY_SCALAR_1, EquipmentSlotGroup.ANY));
+            }
+        }
+        // Nothing hunts the person any more — the shape is what the world sees now.
+        for (Entity near : player.getNearbyEntities(48, 32, 48)) {
+            if (near instanceof Mob mob && mob.getTarget() == player) mob.setTarget(null);
+        }
+        manager().markMorphUsed(uuid, form);
+        omenServedThisSession.remove(uuid);
+        player.sendMessage(Component.text("You take the shape of the " + form.displayName() + ".",
+                manager().colorOf(uuid)));
+    }
+
+    private double morphScaleConfig(MorphForm form) {
+        return plugin.getConfig().getDouble(
+                "morph.scale." + form.name().toLowerCase(java.util.Locale.ROOT), Double.NaN);
+    }
+
+    private Entity spawnProxy(Player player, MorphForm form) {
+        EntityType type;
+        try {
+            type = EntityType.valueOf(form.entityTypeName());
+        } catch (IllegalArgumentException e) {
+            plugin.getLogger().warning("Morph: unknown entity type " + form.entityTypeName());
+            return null;
+        }
+        Entity entity = player.getWorld().spawnEntity(player.getLocation(), type);
+        entity.setPersistent(false);
+        entity.setSilent(true);
+        entity.setGravity(false); // glued by teleport every tick; gravity would only jitter
+        entity.setInvulnerable(false); // a genuine creature — damage routes to the player instead
+        if (entity instanceof Mob mob) {
+            mob.setAI(false); // never wanders, burrows, or fights: the shape is not a weapon
+            mob.setAware(false);
+            mob.setTarget(null);
+        }
+        if (entity instanceof LivingEntity living) {
+            living.setCollidable(false);
+            living.setRemoveWhenFarAway(false);
+        }
+        return entity;
+    }
+
+    // ----------------------------------------------------------- morph out
+
+    /** Sheds the shape: proxy removed, visibility/size/gait restored through the normal attribute write. */
+    public void unmorph(Player player, boolean announce) {
+        UUID uuid = player.getUniqueId();
+        Active a = active.remove(uuid);
+        if (a == null) return;
+        poolMemory.put(uuid + ":" + a.form.name(), new PoolMemory(a.pool, System.currentTimeMillis()));
+        restoreNameTag(player);
+        if (a.proxy != null) {
+            proxyOwners.remove(a.proxy.getUniqueId());
+            a.proxy.remove();
+        }
+        for (Player viewer : Bukkit.getOnlinePlayers()) {
+            if (!viewer.equals(player)) viewer.showPlayer(plugin, player);
+        }
+        player.removePotionEffect(PotionEffectType.INVISIBILITY);
+        AttributeInstance speed = player.getAttribute(Attribute.MOVEMENT_SPEED);
+        if (speed != null) removeMorphSpeed(speed);
+        if (a.form.flies()) player.setFlySpeed(0.1f);
+        // Race height + race flight permission, exactly as any join writes them.
+        manager().applyAttributes(player);
+        if (announce) {
+            player.sendMessage(Component.text("You shed the shape of the " + a.form.displayName() + ".",
+                    NamedTextColor.GRAY));
+        }
+    }
+
+    private void removeMorphSpeed(AttributeInstance speed) {
+        Iterator<AttributeModifier> it = speed.getModifiers().iterator();
+        while (it.hasNext()) {
+            if (it.next().getKey().equals(keyMorphSpeed)) it.remove();
+        }
+    }
+
+    /** Silent teardown of one morph whose player is gone (quit/disable): no attribute writes to a departing player. */
+    private void teardown(UUID uuid) {
+        Active a = active.remove(uuid);
+        if (a != null) {
+            poolMemory.put(uuid + ":" + a.form.name(), new PoolMemory(a.pool, System.currentTimeMillis()));
+            Player gone = Bukkit.getPlayer(uuid);
+            if (gone != null) restoreNameTag(gone);
+            if (a.proxy != null) {
+                proxyOwners.remove(a.proxy.getUniqueId());
+                a.proxy.remove();
+            }
+        }
+        omenServedThisSession.remove(uuid);
+    }
+
+    // ------------------------------------------------------------- nametags
+
+    private static final String MORPH_TEAM = "argutus_morph";
+
+    /**
+     * NAMETAG SUPPRESSION (Tyler's ruling): while morphed, the
+     * player's nametag is FULLY hidden — a scoreboard team with
+     * NameTagVisibility NEVER on the main scoreboard (the races
+     * codebase runs no team system of its own, so nothing fights it;
+     * a prior team membership is captured and restored on unmorph).
+     * The proxy creature NEVER carries a custom name (spawnProxy sets
+     * none): to every look-at tool it is an ordinary creature.
+     */
+    private void hideNameTag(Player player) {
+        try {
+            Scoreboard board = Bukkit.getScoreboardManager().getMainScoreboard();
+            Team team = board.getTeam(MORPH_TEAM);
+            if (team == null) team = board.registerNewTeam(MORPH_TEAM);
+            team.setOption(Team.Option.NAME_TAG_VISIBILITY, Team.OptionStatus.NEVER);
+            Team prior = board.getPlayerTeam(player);
+            if (prior != null && !prior.getName().equals(MORPH_TEAM)) {
+                priorTeams.put(player.getUniqueId(), prior.getName());
+            }
+            team.addEntry(player.getName());
+        } catch (RuntimeException e) {
+            plugin.getLogger().warning("Morph: nametag suppression failed for " + player.getName() + ": " + e.getMessage());
+        }
+    }
+
+    private void restoreNameTag(Player player) {
+        try {
+            Scoreboard board = Bukkit.getScoreboardManager().getMainScoreboard();
+            Team team = board.getTeam(MORPH_TEAM);
+            if (team != null) team.removeEntry(player.getName());
+            String priorName = priorTeams.remove(player.getUniqueId());
+            if (priorName != null) {
+                Team prior = board.getTeam(priorName);
+                if (prior != null) prior.addEntry(player.getName());
+            }
+        } catch (RuntimeException e) {
+            plugin.getLogger().warning("Morph: nametag restore failed for " + player.getName() + ": " + e.getMessage());
+        }
+    }
+
+    /** Plugin disable: every shape comes off, every proxy goes home. */
+    public void shutdown() {
+        for (UUID uuid : new ArrayList<>(active.keySet())) teardown(uuid);
+    }
+
+    // ---------------------------------------------------------------- tick
+
+    @Override
+    public void run() {
+        tickCount++;
+        boolean slow = tickCount % 20L == 0L; // ~1 second
+        for (UUID uuid : new ArrayList<>(active.keySet())) {
+            Player player = Bukkit.getPlayer(uuid);
+            Active a = active.get(uuid);
+            if (player == null || a == null) {
+                teardown(uuid);
+                continue;
+            }
+            // The proxy follows the person across worlds (respawn it there).
+            if (a.proxy == null || !a.proxy.isValid() || a.proxy.getWorld() != player.getWorld()) {
+                if (a.proxy != null) {
+                    proxyOwners.remove(a.proxy.getUniqueId());
+                    a.proxy.remove();
+                }
+                a.proxy = spawnProxy(player, a.form);
+                if (a.proxy != null) proxyOwners.put(a.proxy.getUniqueId(), uuid);
+            }
+            if (a.proxy != null) a.proxy.teleport(player.getLocation());
+            if (slow) slowTick(player, a);
+        }
+        if (slow) {
+            for (Player online : Bukkit.getOnlinePlayers()) deliverOmenIfPending(online);
+            featTickAll();
+        }
+        if (tickCount % 40L == 0L) beaconTick();
+    }
+
+    private void slowTick(Player player, Active a) {
+        UUID uuid = player.getUniqueId();
+        // Re-assert the shape's size/flight against outside writes (respawn etc.).
+        AttributeInstance scale = player.getAttribute(Attribute.SCALE);
+        double want = MorphLogic.morphScale(a.form, morphScaleConfig(a.form));
+        if (scale != null && Math.abs(scale.getBaseValue() - want) > 1e-9) scale.setBaseValue(want);
+        if (a.form.flies()
+                && (player.getGameMode() == GameMode.SURVIVAL || player.getGameMode() == GameMode.ADVENTURE)
+                && !player.getAllowFlight()) {
+            player.setAllowFlight(true);
+        }
+        // The Dolphin's gift, only while it swims.
+        if (a.form.swimmer() && player.isInWater()) {
+            player.addPotionEffect(new PotionEffect(PotionEffectType.DOLPHINS_GRACE, 60, 0, false, false, false));
+        }
+        // THE SLOW BURN: food points at the configured minutes-per-point.
+        // Starving drops the shape (checked first — a body at food 0
+        // cannot hold another shape, however the hunger got there).
+        if (player.getGameMode() == GameMode.SURVIVAL || player.getGameMode() == GameMode.ADVENTURE) {
+            if (player.getFoodLevel() <= 0) {
+                unmorph(player, false);
+                player.sendMessage(Component.text("Hunger tears the shape from you.", NamedTextColor.RED));
+                return;
+            }
+            long perPoint = Math.max(1L,
+                    plugin.getConfig().getLong("morph.hunger-minutes-per-point", 12L)) * 60_000L;
+            long due = MorphLogic.foodPointsBurned(System.currentTimeMillis() - a.sinceMillis, perPoint);
+            while (a.burnedPoints < due) {
+                if (player.getFoodLevel() <= 0) {
+                    unmorph(player, false);
+                    player.sendMessage(Component.text("Hunger tears the shape from you.", NamedTextColor.RED));
+                    return;
+                }
+                player.setFoodLevel(player.getFoodLevel() - 1);
+                a.burnedPoints++;
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- omens
+
+    /**
+     * The manifestation omen: a carrier gets NO badge and NO menu entry —
+     * they dream it. Delivered once per session (join, after sleep, or
+     * when the roll lands mid-session) until their first morph.
+     */
+    public void deliverOmenIfPending(Player player) {
+        UUID uuid = player.getUniqueId();
+        if (omenServedThisSession.contains(uuid)) return;
+        if (manager().morphUsed(uuid)) return;
+        // The omen dreams whichever form was BORN in them (per-form
+        // manifestation): the base shape first, then a vampire's bat.
+        MorphForm form = null;
+        MorphForm base = manager().baseFormOf(uuid);
+        if (base != null && "MANIFESTATION".equals(manager().morphSourceOf(uuid, base))) {
+            form = base;
+        } else if (manager().isVampire(uuid)
+                && "MANIFESTATION".equals(manager().morphSourceOf(uuid, MorphForm.BAT))) {
+            form = MorphForm.BAT;
+        }
+        if (form == null) return;
+        omenServedThisSession.add(uuid);
+        player.sendMessage(Component.text(form.omenLine(), NamedTextColor.DARK_PURPLE)
+                .append(Component.text(" " + MorphLogic.OMEN_FRAMING, NamedTextColor.DARK_PURPLE))
+                .append(Component.text("  (/morph)", NamedTextColor.GRAY)));
+    }
+
+    // -------------------------------------------------------------- feats
+
+    // THEMATIC FEATS (avenue 5): quiet counters, lived in TRUE shape
+    // (feats are the body's own education — morph time doesn't count).
+    // Fractional progress gathers here and flushes to the persisted
+    // record in whole units; completion grants the form (FEAT).
+    private final Map<UUID, org.bukkit.Location> featLastLoc = new HashMap<>();
+    private final Map<UUID, Map<String, Double>> featMemory = new HashMap<>();
+    private final Map<UUID, Integer> nightExposedSeconds = new HashMap<>();
+    private final Map<UUID, Integer> vigilSeconds = new HashMap<>();
+    private final Map<UUID, Integer> allaySeconds = new HashMap<>();
+
+    private boolean featsEnabled() {
+        return plugin.getConfig().getBoolean("morph.avenues.feats.enabled", true);
+    }
+
+    private long featThreshold(AvenueLogic.FeatDef def) {
+        return plugin.getConfig().getLong("morph.avenues.feats.thresholds." + def.key(), def.defaultThreshold());
+    }
+
+    /** Adds feat progress (fractional ok); flushes whole units to the record and grants on completion. */
+    private void featAdd(Player player, AvenueLogic.FeatDef def, double delta) {
+        if (def == null || delta <= 0) return;
+        UUID uuid = player.getUniqueId();
+        if (manager().hasFormStored(uuid, def.form())) return;
+        Map<String, Double> memory = featMemory.computeIfAbsent(uuid, k -> new HashMap<>());
+        double gathered = memory.getOrDefault(def.key(), 0.0) + delta;
+        long whole = (long) Math.floor(gathered);
+        if (whole < 1) {
+            memory.put(def.key(), gathered);
+            return;
+        }
+        memory.put(def.key(), gathered - whole);
+        long total = manager().addFeatProgress(uuid, def.key(), whole);
+        if (AvenueLogic.featComplete(total, featThreshold(def))) {
+            manager().grantForm(uuid, def.form(), "FEAT");
+            player.sendMessage(Component.text(def.name() + " — something in you answers. The shape of the "
+                    + def.form().displayName() + " is yours now. (/morph "
+                    + def.form().name().toLowerCase(java.util.Locale.ROOT) + ")", NamedTextColor.GOLD));
+            plugin.getAnnalsHook().record("MORPH_FEAT",
+                    player.getName() + " earned the shape of the " + def.form().displayName()
+                            + " by the feat: " + def.name() + ".");
+        }
+    }
+
+    /** Altitude feats keep a high-water mark instead of a sum. */
+    private void featHighWater(Player player, AvenueLogic.FeatDef def, double value) {
+        UUID uuid = player.getUniqueId();
+        if (manager().hasFormStored(uuid, def.form())) return;
+        long stored = manager().featProgress(uuid, def.key());
+        if (value > stored) featAdd(player, def, value - stored);
+    }
+
+    private void featTickAll() {
+        if (!featsEnabled()) return;
+        for (Player player : Bukkit.getOnlinePlayers()) {
+            if (isMorphed(player.getUniqueId()) || player.getGameMode() == org.bukkit.GameMode.SPECTATOR) continue;
+            try {
+                featTick(player);
+            } catch (RuntimeException e) {
+                plugin.getLogger().warning("Morph feats: tick failed for " + player.getName() + ": " + e.getMessage());
+            }
+        }
+    }
+
+    private void featTick(Player player) {
+        UUID uuid = player.getUniqueId();
+        org.bukkit.Location loc = player.getLocation();
+        org.bukkit.Location last = featLastLoc.put(uuid, loc.clone());
+        double moved = 0;
+        if (last != null && last.getWorld() == loc.getWorld()) {
+            moved = Math.sqrt(Math.pow(loc.getX() - last.getX(), 2) + Math.pow(loc.getZ() - last.getZ(), 2));
+            if (moved > 64) moved = 0; // a teleport is not a journey
+        }
+        boolean inWater = player.isInWater();
+        if (inWater && moved > 0) {
+            featAdd(player, AvenueLogic.featFor(MorphForm.DOLPHIN), moved);
+        }
+        if (player.isOnGround() && moved > 0) {
+            featAdd(player, AvenueLogic.featFor(MorphForm.HORSE), moved);
+            if (player.isSprinting()) featAdd(player, AvenueLogic.featFor(MorphForm.RABBIT), moved);
+        }
+        // Baptism of Fire: seconds standing in lava.
+        if (loc.getBlock().getType() == org.bukkit.Material.LAVA) {
+            featAdd(player, AvenueLogic.featFor(MorphForm.BLAZE), 1.0);
+        }
+        // High Roost: airborne altitude. The Summit: grounded altitude.
+        if (!player.isOnGround() && !inWater) featHighWater(player, AvenueLogic.featFor(MorphForm.PARROT), loc.getY());
+        if (player.isOnGround()) featHighWater(player, AvenueLogic.featFor(MorphForm.GOAT), loc.getY());
+        // The Long Vigil: minutes near villagers.
+        boolean nearVillager = false;
+        boolean nearAllay = false;
+        for (Entity near : player.getNearbyEntities(16, 8, 16)) {
+            if (near instanceof org.bukkit.entity.Villager) nearVillager = true;
+            if (near.getType() == EntityType.ALLAY) nearAllay = true;
+        }
+        if (nearVillager) {
+            int seconds = vigilSeconds.merge(uuid, 1, Integer::sum);
+            if (seconds >= 60) {
+                vigilSeconds.put(uuid, 0);
+                featAdd(player, AvenueLogic.featFor(MorphForm.IRON_GOLEM), 1.0);
+            }
+        }
+        if (nearAllay) {
+            int seconds = allaySeconds.merge(uuid, 1, Integer::sum);
+            if (seconds >= 5) {
+                allaySeconds.put(uuid, 0);
+                featAdd(player, AvenueLogic.featFor(MorphForm.ALLAY), 5.0);
+            }
+        }
+        // The Night Vigil: exposed seconds across one night, judged at dawn.
+        long time = player.getWorld().getTime();
+        boolean night = time >= 13000 && time <= 23500;
+        if (night) {
+            int sky = loc.getBlock().getLightFromSky();
+            if (sky >= 15) nightExposedSeconds.merge(uuid, 1, Integer::sum);
+        } else {
+            Integer exposed = nightExposedSeconds.remove(uuid);
+            if (exposed != null && exposed >= 400) {
+                featAdd(player, AvenueLogic.featFor(MorphForm.BAT), 1.0);
+            }
+        }
+    }
+
+    /** Hundred Harvests: mature crops broken in true shape. */
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onFeatCrop(org.bukkit.event.block.BlockBreakEvent event) {
+        if (!featsEnabled() || isMorphed(event.getPlayer().getUniqueId())) return;
+        org.bukkit.block.data.BlockData data = event.getBlock().getBlockData();
+        if (data instanceof org.bukkit.block.data.Ageable ageable && ageable.getAge() >= ageable.getMaximumAge()) {
+            featAdd(event.getPlayer(), AvenueLogic.featFor(MorphForm.BEE), 1.0);
+        }
+    }
+
+    /** Thick Hide: hearts of damage survived in true shape. */
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onFeatDamage(EntityDamageEvent event) {
+        if (!featsEnabled()) return;
+        if (event.getEntity() instanceof Player player && !isMorphed(player.getUniqueId())) {
+            featAdd(player, AvenueLogic.featFor(MorphForm.HOGLIN), event.getFinalDamage() / 2.0);
+        }
+    }
+
+    // -------------------------------------------------------------- beacons
+
+    /**
+     * Church beacons: a founder-lit beacon renders as a column of light
+     * at the temple — PER PLAYER, via particles addressed to that
+     * player alone, and only for players whose own beacon toggle is
+     * on (MorphLogic.beaconVisible). Nothing is placed in the world.
+     */
+    private void beaconTick() {
+        if (tickCount % 200L == 0L || (templeSnapshot.isEmpty() && churchSnapshot.isEmpty())) {
+            templeSnapshot = plugin.getFaithHook().temples();
+            churchSnapshot = manager().churchStore().readAll();
+        }
+        double render = plugin.getConfig().getDouble("morph.beacons.render-distance", 64.0);
+        for (Player player : Bukkit.getOnlinePlayers()) {
+            boolean toggle = manager().beaconToggleOn(player.getUniqueId());
+            for (com.argutus.races.hook.FaithHook.TempleInfo temple : templeSnapshot) {
+                MorphChurchStore.ChurchEntry entry = churchSnapshot.get(temple.religionId());
+                if (entry == null || !MorphLogic.beaconVisible(entry.beacon(), toggle)) continue;
+                Location loc = parseLocRef(temple.locRef());
+                if (loc == null || loc.getWorld() != player.getWorld()) continue;
+                if (loc.distanceSquared(player.getLocation()) > render * render) continue;
+                for (int h = 2; h <= 22; h += 4) {
+                    player.spawnParticle(Particle.END_ROD, loc.getX(), loc.getY() + h, loc.getZ(),
+                            1, 0.0, 0.0, 0.0, 0.0);
+                }
+            }
+        }
+    }
+
+    /** Faith's temple location ref: "world;x;y;z". Null when unparseable. */
+    public static Location parseLocRef(String locRef) {
+        if (locRef == null) return null;
+        String[] parts = locRef.split(";");
+        if (parts.length != 4) return null;
+        World world = Bukkit.getWorld(parts[0]);
+        if (world == null) return null;
+        try {
+            return new Location(world, Double.parseDouble(parts[1]),
+                    Double.parseDouble(parts[2]), Double.parseDouble(parts[3]));
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    // -------------------------------------------------------------- events
+
+    @EventHandler
+    public void onJoin(PlayerJoinEvent event) {
+        Player joiner = event.getPlayer();
+        // A new arrival must not see the people inside their shapes.
+        for (UUID uuid : active.keySet()) {
+            Player morphed = Bukkit.getPlayer(uuid);
+            if (morphed != null && !morphed.equals(joiner)) joiner.hidePlayer(plugin, morphed);
+        }
+        Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            if (joiner.isOnline()) deliverOmenIfPending(joiner);
+        }, 40L);
+    }
+
+    @EventHandler
+    public void onBedLeave(PlayerBedLeaveEvent event) {
+        // The dream comes again after sleep, until the first morph.
+        omenServedThisSession.remove(event.getPlayer().getUniqueId());
+        deliverOmenIfPending(event.getPlayer());
+    }
+
+    @EventHandler
+    public void onQuit(PlayerQuitEvent event) {
+        teardown(event.getPlayer().getUniqueId());
+    }
+
+    @EventHandler
+    public void onDeath(PlayerDeathEvent event) {
+        unmorph(event.getEntity(), false);
+    }
+
+    // World changes need no handler: the tick sees the proxy in the wrong
+    // world and respawns it at the player's side.
+
+    /**
+     * Damage (Tyler's combat ruling): (a) damage TO a proxy creature
+     * is cancelled on the creature and routed into its owner's form
+     * pool — the world hit the animal; the shape bleeds. (b) Damage
+     * TO a morphed player drains the form-health pool FIRST (the
+     * creature's vanilla HP): the player's own HP is untouched while
+     * the pool lasts; when the pool empties the form BREAKS and only
+     * the excess spills onto the player. Every source drains the
+     * pool uniformly — sunlight included: a burning bat's shape is
+     * genuinely burning.
+     */
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onDamage(EntityDamageEvent event) {
+        UUID ownerId = proxyOwners.get(event.getEntity().getUniqueId());
+        if (ownerId != null) {
+            event.setCancelled(true);
+            Player owner = Bukkit.getPlayer(ownerId);
+            Active a = active.get(ownerId);
+            if (owner != null && a != null) absorbIntoPool(owner, a, event.getDamage());
+            return;
+        }
+        if (event.getEntity() instanceof Player player && isMorphed(player.getUniqueId())) {
+            Active a = active.get(player.getUniqueId());
+            event.setCancelled(true);
+            if (a != null) absorbIntoPool(player, a, event.getDamage());
+        }
+    }
+
+    /** Drains the pool; on empty, breaks the form and spills only the excess onto the player. */
+    private void absorbIntoPool(Player player, Active a, double amount) {
+        double[] result = MorphLogic.poolAbsorb(a.pool, amount);
+        a.pool = result[0];
+        if (a.pool > 0) {
+            player.sendActionBar(Component.text("The " + a.form.displayName() + " shape holds ("
+                    + (int) Math.ceil(a.pool) + "/" + (int) a.form.formHealth() + ")",
+                    NamedTextColor.GRAY));
+            return;
+        }
+        MorphForm form = a.form;
+        unmorph(player, false);
+        player.sendMessage(Component.text("The blow breaks the shape of the " + form.displayName() + "!",
+                NamedTextColor.RED));
+        if (result[1] > 0) {
+            // The form is off; this lands as an ordinary hit.
+            player.damage(result[1]);
+        }
+    }
+
+    /**
+     * COMBAT IN FORM (Tyler's ruling, revising the old no-attack
+     * trade-off): PvP and PvE are allowed — but the morph fights as
+     * the CREATURE. The player's gear does not apply: the vanilla
+     * event is cancelled and the blow is re-dealt at the form's own
+     * attack damage with its signature rider (Hoglin/Goat knockback,
+     * Golem launch, Bee sting poison, Dolphin ram in water). A
+     * morphed player's PROJECTILES are simply cancelled (creatures
+     * do not shoot bows) — except the Blaze's own fireballs, which
+     * land at the vanilla fireball's damage.
+     */
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onAttack(EntityDamageByEntityEvent event) {
+        if (event.getDamager() instanceof org.bukkit.entity.SmallFireball fireball
+                && fireball.getShooter() instanceof Player shooter && isMorphed(shooter.getUniqueId())) {
+            event.setDamage(5.0); // the vanilla blaze fireball's own damage
+            return;
+        }
+        Player attacker = null;
+        boolean projectile = false;
+        if (event.getDamager() instanceof Player p) attacker = p;
+        else if (event.getDamager() instanceof Projectile proj && proj.getShooter() instanceof Player p) {
+            attacker = p;
+            projectile = true;
+        }
+        if (attacker == null || !isMorphed(attacker.getUniqueId())) return;
+        if (profileStrikes.contains(attacker.getUniqueId())) return; // our own re-dealt blow: let it land
+        if (projectile) {
+            event.setCancelled(true);
+            return;
+        }
+        Active a = active.get(attacker.getUniqueId());
+        if (a == null || !(event.getEntity() instanceof LivingEntity victim)) {
+            event.setCancelled(true);
+            return;
+        }
+        event.setCancelled(true);
+        double damage = a.form.attackDamage();
+        boolean inWater = attacker.isInWater();
+        if (a.form.signature() == MorphForm.MorphSignature.RAM && inWater) damage += 2.0;
+        profileStrikes.add(attacker.getUniqueId());
+        try {
+            victim.damage(damage, attacker);
+        } finally {
+            profileStrikes.remove(attacker.getUniqueId());
+        }
+        applySignature(attacker, victim, a.form);
+    }
+
+    /** The signature rider of a landed morph blow. */
+    private void applySignature(Player attacker, LivingEntity victim, MorphForm form) {
+        org.bukkit.util.Vector away = victim.getLocation().toVector()
+                .subtract(attacker.getLocation().toVector());
+        away.setY(0);
+        if (away.lengthSquared() < 0.001) away = attacker.getLocation().getDirection().setY(0);
+        away.normalize();
+        switch (form.signature()) {
+            case KNOCKBACK -> victim.setVelocity(away.multiply(1.1).setY(0.38));
+            case LAUNCH -> victim.setVelocity(away.multiply(0.35).setY(1.05));
+            case STING -> victim.addPotionEffect(new PotionEffect(
+                    PotionEffectType.POISON, 100, 0, false, true));
+            case RAM -> {
+                if (attacker.isInWater()) victim.setVelocity(away.multiply(1.0).setY(0.3));
+            }
+            default -> {
+            }
+        }
+    }
+
+    /**
+     * Hands in form: none for the world — with ONE exception, the
+     * Blaze's fireball volley, which rides the attack input (left
+     * click) exactly as Tyler's combat ruling prescribes. Out of
+     * form, a right-click with a form relic wakes the relic's shape.
+     */
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onInteract(PlayerInteractEvent event) {
+        Player player = event.getPlayer();
+        if (isMorphed(player.getUniqueId())) {
+            Active a = active.get(player.getUniqueId());
+            if (a != null && a.form.signature() == MorphForm.MorphSignature.FIREBALL
+                    && (event.getAction() == org.bukkit.event.block.Action.LEFT_CLICK_AIR
+                    || event.getAction() == org.bukkit.event.block.Action.LEFT_CLICK_BLOCK)) {
+                fireVolley(player);
+            }
+            event.setCancelled(true);
+            return;
+        }
+        if (event.getAction() == org.bukkit.event.block.Action.RIGHT_CLICK_AIR
+                || event.getAction() == org.bukkit.event.block.Action.RIGHT_CLICK_BLOCK) {
+            if (tryConsumeRelic(player, event.getItem())) event.setCancelled(true);
+        }
+    }
+
+    /** The Blaze volley: three small fireballs on the attack input, incendiary off (no griefing). */
+    private void fireVolley(Player player) {
+        long now = System.currentTimeMillis();
+        long cooldown = plugin.getConfig().getLong("morph.combat.blaze-volley-cooldown-ms", 1500L);
+        if (now < volleyReadyAt.getOrDefault(player.getUniqueId(), 0L)) return;
+        volleyReadyAt.put(player.getUniqueId(), now + Math.max(0L, cooldown));
+        org.bukkit.Location eye = player.getEyeLocation();
+        org.bukkit.util.Vector dir = eye.getDirection();
+        for (double yaw : new double[]{-0.10, 0.0, 0.10}) {
+            org.bukkit.util.Vector shot = dir.clone();
+            double cos = Math.cos(yaw), sin = Math.sin(yaw);
+            double x = shot.getX() * cos - shot.getZ() * sin;
+            double z = shot.getX() * sin + shot.getZ() * cos;
+            shot.setX(x).setZ(z);
+            org.bukkit.entity.SmallFireball ball = player.getWorld().spawn(eye, org.bukkit.entity.SmallFireball.class);
+            ball.setShooter(player);
+            ball.setIsIncendiary(false);
+            ball.setDirection(shot);
+            ball.setVelocity(shot.multiply(1.6));
+        }
+        player.getWorld().playSound(player.getLocation(), org.bukkit.Sound.ENTITY_BLAZE_SHOOT, 0.7f, 1.0f);
+    }
+
+    // ------------------------------------------------------------- relics
+
+    private static final java.util.Map<MorphForm, org.bukkit.Material> RELIC_MATERIALS = Map.ofEntries(
+            Map.entry(MorphForm.BAT, org.bukkit.Material.PHANTOM_MEMBRANE),
+            Map.entry(MorphForm.PARROT, org.bukkit.Material.FEATHER),
+            Map.entry(MorphForm.GOAT, org.bukkit.Material.GOAT_HORN),
+            Map.entry(MorphForm.BLAZE, org.bukkit.Material.BLAZE_ROD),
+            Map.entry(MorphForm.DOLPHIN, org.bukkit.Material.NAUTILUS_SHELL),
+            Map.entry(MorphForm.BEE, org.bukkit.Material.HONEYCOMB),
+            Map.entry(MorphForm.RABBIT, org.bukkit.Material.RABBIT_FOOT),
+            Map.entry(MorphForm.HOGLIN, org.bukkit.Material.LEATHER),
+            Map.entry(MorphForm.IRON_GOLEM, org.bukkit.Material.IRON_INGOT),
+            Map.entry(MorphForm.ALLAY, org.bukkit.Material.AMETHYST_SHARD),
+            Map.entry(MorphForm.HORSE, org.bukkit.Material.GOLDEN_CARROT));
+
+    /** Builds a form relic (config material override; name + lore + a PDC form tag; freely tradeable). */
+    public org.bukkit.inventory.ItemStack buildRelic(MorphForm form) {
+        String configured = plugin.getConfig().getString(
+                "morph.avenues.relics.items." + form.name().toLowerCase(java.util.Locale.ROOT), null);
+        org.bukkit.Material material = configured == null ? null : org.bukkit.Material.matchMaterial(configured);
+        if (material == null) material = RELIC_MATERIALS.getOrDefault(form, org.bukkit.Material.AMETHYST_SHARD);
+        org.bukkit.inventory.ItemStack item = new org.bukkit.inventory.ItemStack(material);
+        org.bukkit.inventory.meta.ItemMeta meta = item.getItemMeta();
+        if (meta != null) {
+            meta.displayName(Component.text("Relic of the " + form.displayName(), NamedTextColor.GOLD)
+                    .decoration(net.kyori.adventure.text.format.TextDecoration.ITALIC, false));
+            meta.lore(List.of(
+                    Component.text("The shape of the " + form.displayName() + " sleeps in this relic.",
+                            NamedTextColor.GRAY).decoration(net.kyori.adventure.text.format.TextDecoration.ITALIC, false),
+                    Component.text("Right-click to wake it in yourself.", NamedTextColor.DARK_GRAY)
+                            .decoration(net.kyori.adventure.text.format.TextDecoration.ITALIC, false)));
+            meta.getPersistentDataContainer().set(keyRelicForm,
+                    org.bukkit.persistence.PersistentDataType.STRING, form.name());
+            item.setItemMeta(meta);
+        }
+        return item;
+    }
+
+    /** The form a held item is a relic of, or null when it is no relic. */
+    public MorphForm relicFormOf(org.bukkit.inventory.ItemStack item) {
+        if (item == null || !item.hasItemMeta()) return null;
+        String name = item.getItemMeta().getPersistentDataContainer().get(keyRelicForm,
+                org.bukkit.persistence.PersistentDataType.STRING);
+        return MorphForm.fromName(name);
+    }
+
+    private boolean tryConsumeRelic(Player player, org.bukkit.inventory.ItemStack item) {
+        if (!plugin.getConfig().getBoolean("morph.avenues.relics.enabled", true)) return false;
+        MorphForm form = relicFormOf(item);
+        if (form == null) return false;
+        UUID uuid = player.getUniqueId();
+        if (manager().hasFormStored(uuid, form)) {
+            player.sendMessage(Component.text("The shape of the " + form.displayName()
+                    + " is already yours — the relic keeps its sleep.", NamedTextColor.GRAY));
+            return true;
+        }
+        item.setAmount(item.getAmount() - 1);
+        manager().grantForm(uuid, form, "RELIC");
+        player.sendMessage(Component.text("The relic crumbles — and the shape of the "
+                + form.displayName() + " wakes in you. (/morph " + form.name().toLowerCase(java.util.Locale.ROOT) + ")",
+                NamedTextColor.GOLD));
+        plugin.getAnnalsHook().record("MORPH_RELIC",
+                player.getName() + " woke the shape of the " + form.displayName() + " from a relic.");
+        return true;
+    }
+
+    /** Relic drops: the creature carries its own relic, rarely (config overrides the default table). */
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onRelicDrop(org.bukkit.event.entity.EntityDeathEvent event) {
+        if (!plugin.getConfig().getBoolean("morph.avenues.relics.enabled", true)) return;
+        if (event.getEntity() instanceof Player) return;
+        java.util.List<AvenueLogic.RelicDrop> table = relicDropTable();
+        AvenueLogic.RelicDrop drop = AvenueLogic.relicDropFor(event.getEntityType().name(), table);
+        if (drop == null) return;
+        if (AvenueLogic.relicDrops(java.util.concurrent.ThreadLocalRandom.current().nextDouble(), drop.chance())) {
+            event.getDrops().add(buildRelic(drop.form()));
+        }
+    }
+
+    private java.util.List<AvenueLogic.RelicDrop> relicDropTable() {
+        org.bukkit.configuration.ConfigurationSection sec =
+                plugin.getConfig().getConfigurationSection("morph.avenues.relics.drops");
+        if (sec == null) return AvenueLogic.DEFAULT_DROPS;
+        java.util.List<AvenueLogic.RelicDrop> out = new java.util.ArrayList<>();
+        for (String mob : sec.getKeys(false)) {
+            org.bukkit.configuration.ConfigurationSection row = sec.getConfigurationSection(mob);
+            if (row == null) continue;
+            MorphForm form = MorphForm.fromName(row.getString("form", mob));
+            if (form == null) continue;
+            out.add(new AvenueLogic.RelicDrop(mob.toUpperCase(java.util.Locale.ROOT), form,
+                    row.getDouble("chance", 0.0)));
+        }
+        return out.isEmpty() ? AvenueLogic.DEFAULT_DROPS : out;
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onInteractEntity(PlayerInteractEntityEvent event) {
+        if (isMorphed(event.getPlayer().getUniqueId())) event.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onBlockBreak(BlockBreakEvent event) {
+        if (isMorphed(event.getPlayer().getUniqueId())) event.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onBlockPlace(BlockPlaceEvent event) {
+        if (isMorphed(event.getPlayer().getUniqueId())) event.setCancelled(true);
+    }
+
+    /**
+     * Mobs do not target the person inside the shape (Tyler's ruling):
+     * natural targeting of a morphed player is suppressed outright.
+     * What the mobs make of the proxy creature is vanilla's business.
+     */
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onTarget(EntityTargetLivingEntityEvent event) {
+        if (event.getTarget() instanceof Player target
+                && MorphLogic.suppressMobTarget(isMorphed(target.getUniqueId()),
+                        event.getReason() == EntityTargetLivingEntityEvent.TargetReason.CUSTOM)) {
+            event.setTarget(null);
+        }
+    }
+
+    /** The set of currently-morphed players (defensive copy; seam support). */
+    public Set<UUID> morphedPlayers() {
+        return new HashSet<>(active.keySet());
+    }
+}

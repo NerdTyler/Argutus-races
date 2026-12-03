@@ -464,6 +464,42 @@ public class RaceListener implements Listener {
         Long last = feedCooldowns.get(player.getUniqueId());
         if (last != null && now - last < cooldownMillis) return;
 
+        // THE DEEP DRINK (1.4.17 avenue 9): drinking from a CARRIER
+        // vampire — one who holds the bat and is NOT your sire — is a
+        // different act from feeding, tried before the undead refusal
+        // and only on the full eligibility read (avenue on, drinker
+        // bat-less, target a holding carrier, not the sire, no debt
+        // outstanding). Success wakes the bat in the drinker; failure
+        // lays a BLOOD DEBT: weakness and hunger now, and no deep
+        // drink again until the debt horizon clears.
+        if (target instanceof Player deepTarget && manager().isVampire(player)
+                && manager().deepDrinkDecisionFor(player.getUniqueId(), deepTarget.getUniqueId())
+                        == AvenueLogic.DeepDrinkDecision.ELIGIBLE) {
+            feedCooldowns.put(player.getUniqueId(), now);
+            boolean success = manager().deepDrinkRolls();
+            manager().applyDeepDrink(player.getUniqueId(), success);
+            player.getWorld().playSound(target.getLocation(), Sound.ENTITY_GENERIC_DRINK, 1.0f, 0.5f);
+            if (success) {
+                player.sendMessage(Component.text("You drink deep of a carrier's blood — and something "
+                        + "with wings stirs in yours. The bat is yours now. (/morph)", NamedTextColor.DARK_RED));
+                deepTarget.sendActionBar(Component.text(
+                        "A vampire drinks deep of your blood.", NamedTextColor.DARK_RED));
+                plugin.getAnnalsHook().record("MORPH_DEEP_DRINK",
+                        player.getName() + " took the bat by the Deep Drink from " + deepTarget.getName() + ".");
+            } else {
+                player.addPotionEffect(new org.bukkit.potion.PotionEffect(
+                        org.bukkit.potion.PotionEffectType.WEAKNESS, 20 * 60, 1, false, true));
+                player.addPotionEffect(new org.bukkit.potion.PotionEffect(
+                        org.bukkit.potion.PotionEffectType.HUNGER, 20 * 30, 0, false, true));
+                player.setFoodLevel(Math.max(0, player.getFoodLevel() - 4));
+                player.sendMessage(Component.text("The blood rejects you. A debt settles in your veins — "
+                        + "weakness now, and no deep drink again until it clears.", NamedTextColor.DARK_RED));
+                plugin.getAnnalsHook().record("MORPH_DEEP_DRINK_FAILED",
+                        player.getName() + " failed the Deep Drink and took a blood debt.");
+            }
+            return;
+        }
+
         // Undead give nothing - including vampire players and the vampire's thrall.
         if (target instanceof Player targetPlayer && manager().isVampire(targetPlayer)) {
             player.sendActionBar(Component.text("You cannot drink from the undead.", NamedTextColor.GRAY));

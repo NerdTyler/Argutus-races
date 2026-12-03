@@ -39,6 +39,12 @@ public final class FactionsHook {
     private Method managerMethod;
     private Method factionOfMethod;
     private Method factionIdMethod;
+    // Leader sub-seam (1.4.17, the morph founder gate): manager.byId ->
+    // Faction.leader. Probed separately so its absence never disturbs
+    // the thrall guard's resolution above.
+    private Method byIdMethod;
+    private Method factionLeaderMethod;
+    private boolean leaderSeamProbed;
     private boolean failureLogged;
 
     public FactionsHook(Logger logger) {
@@ -94,5 +100,76 @@ public final class FactionsHook {
     public boolean sameFaction(UUID a, UUID b) {
         if (a == null || b == null) return false;
         return FactionLogic.sameFaction(factionIdOf(a), factionIdOf(b));
+    }
+
+    /**
+     * The faction-honor leadership read (1.4.17): is LEADER the current
+     * leader of MEMBER's faction? Chain: manager().factionOf(member)
+     * -> Faction#leader(). False on any unreadable step (an honor is
+     * never bestowed on an unverifiable claim).
+     */
+    public boolean isFactionLeader(UUID leader, UUID member) {
+        if (leader == null || member == null || !resolve()) return false;
+        if (!leaderSeamProbed) {
+            leaderSeamProbed = true;
+            try {
+                Object mgr = managerMethod.invoke(factionsPlugin);
+                if (mgr != null) {
+                    byIdMethod = mgr.getClass().getMethod("byId", UUID.class);
+                    factionLeaderMethod = byIdMethod.getReturnType().getMethod("leader");
+                }
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                byIdMethod = null;
+                factionLeaderMethod = null;
+            }
+        }
+        if (factionLeaderMethod == null) return false;
+        try {
+            Object manager = managerMethod.invoke(factionsPlugin);
+            if (manager == null) return false;
+            Object faction = factionOfMethod.invoke(manager, member);
+            if (faction == null) return false;
+            Object actual = factionLeaderMethod.invoke(faction);
+            return leader.equals(actual);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * A faction's leader id (1.4.17): the morph founder gate's
+     * NPC-led test reads it — a faction is NPC-led when its leader is
+     * an NPC citizen (the caller checks the leader against the NPCs
+     * records). Chain: ArgutusFactions#manager() ->
+     * FactionManager#byId(UUID) -> Faction#leader(). Null when the
+     * hook, the faction, or the leader cannot be read — the gate
+     * fails closed on null.
+     */
+    public UUID factionLeaderOf(UUID factionId) {
+        if (factionId == null || !resolve()) return null;
+        if (!leaderSeamProbed) {
+            leaderSeamProbed = true;
+            try {
+                Object mgr = managerMethod.invoke(factionsPlugin);
+                if (mgr != null) {
+                    byIdMethod = mgr.getClass().getMethod("byId", UUID.class);
+                    factionLeaderMethod = byIdMethod.getReturnType().getMethod("leader");
+                }
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                byIdMethod = null;
+                factionLeaderMethod = null;
+            }
+        }
+        if (byIdMethod == null || factionLeaderMethod == null) return null;
+        try {
+            Object manager = managerMethod.invoke(factionsPlugin);
+            if (manager == null) return null;
+            Object faction = byIdMethod.invoke(manager, factionId);
+            if (faction == null) return null;
+            Object leader = factionLeaderMethod.invoke(faction);
+            return leader instanceof UUID uuid ? uuid : null;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return null;
+        }
     }
 }

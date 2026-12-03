@@ -358,6 +358,180 @@ public final class FaithHook {
         }
     }
 
+    // --------------------------------------------------- morph seam (1.4.17)
+
+    /** One registered temple of a church (Faith's Temple, flattened): its religion + "world;x;y;z" location ref. */
+    public record TempleInfo(String religionId, String locRef) {}
+
+    /** One church (Faith's Religion, flattened): founder identity + the §F14 vampire-founder stamp. */
+    public record ReligionInfo(String id, String name, String founderType, String founderId,
+                               boolean founderVampire) {}
+
+    /**
+     * THE MORPH SEAM (1.4.17): Races reads Faith's CHURCHES for the
+     * morph rite, founder designation, vampire-church bestowal and
+     * beacons. CONTRACT consumed (ArgutusFaith 1.2.13, exact):
+     *   ArgutusFaith#manager() -> FaithManager#temples() -> List<Temple>
+     *       Temple#religionId() -> String, Temple#locRef() -> String
+     *   FaithManager#nearestTempleTo(Location) -> Temple
+     *   FaithManager#religion(String) -> Religion
+     *       Religion#founderType() / #founderId() / #founderStamped() / #name()
+     * Same resolution discipline as every seam here: probes run only
+     * once the base seam is CONNECTED, latch only when they COMPLETE
+     * (method found, or genuinely absent on an enabled Faith), and an
+     * unreadable seam answers empty/null — the morph rite then simply
+     * finds no church, and no other morph channel depends on Faith.
+     */
+    private Method templesMethod;
+    private Method nearestTempleMethod;
+    private Method templeReligionIdMethod;
+    private Method templeLocRefMethod;
+    private boolean morphTempleSeamDone;
+    private Method religionFounderTypeMethod;
+    private Method religionFounderIdMethod;
+    private Method religionFounderStampedMethod;
+    private Method religionNameMethod;
+    private boolean morphReligionSeamDone;
+    private boolean morphAbsenceWarned;
+
+    private void probeMorphSeam() {
+        if (!resolve()) return;
+        if (!morphTempleSeamDone) {
+            if (managerMethod == null) {
+                morphTempleSeamDone = true; // no manager() chain on this build — genuinely absent
+            } else {
+                try {
+                    Object manager = managerMethod.invoke(faithPlugin);
+                    if (manager != null) {
+                        Method tm = manager.getClass().getMethod("temples");
+                        Method ntm;
+                        try { ntm = manager.getClass().getMethod("nearestTempleTo",
+                                org.bukkit.Location.class); }
+                        catch (NoSuchMethodException e) { ntm = null; }
+                        // Temple's own getters resolve off the class name —
+                        // the pilgrim-probe pattern (a live list may be empty).
+                        Class<?> templeClass = Class.forName("com.argutus.faith.model.Temple");
+                        Method rid = templeClass.getMethod("religionId");
+                        Method lref = templeClass.getMethod("locRef");
+                        this.templesMethod = tm;
+                        this.nearestTempleMethod = ntm;
+                        this.templeReligionIdMethod = rid;
+                        this.templeLocRefMethod = lref;
+                        morphTempleSeamDone = true;
+                    }
+                    // manager still null (mid-enable): leave unprobed — retry next read.
+                } catch (NoSuchMethodException | ClassNotFoundException e) {
+                    morphTempleSeamDone = true; // genuinely absent on an enabled Faith
+                } catch (ReflectiveOperationException | RuntimeException e) {
+                    // Invocation still failing (mid-enable): leave unprobed.
+                }
+            }
+        }
+        if (!morphReligionSeamDone) {
+            if (managerMethod == null) {
+                morphReligionSeamDone = true;
+            } else {
+                try {
+                    Object manager = managerMethod.invoke(faithPlugin);
+                    if (manager != null) {
+                        if (religionMethod == null) {
+                            religionMethod = manager.getClass().getMethod("religion", String.class);
+                        }
+                        Class<?> religionClass = Class.forName("com.argutus.faith.model.Religion");
+                        this.religionFounderTypeMethod = religionClass.getMethod("founderType");
+                        this.religionFounderIdMethod = religionClass.getMethod("founderId");
+                        this.religionFounderStampedMethod = religionClass.getMethod("founderStamped");
+                        this.religionNameMethod = religionClass.getMethod("name");
+                        morphReligionSeamDone = true;
+                    }
+                } catch (NoSuchMethodException | ClassNotFoundException e) {
+                    morphReligionSeamDone = true; // genuinely absent on an enabled Faith
+                } catch (ReflectiveOperationException | RuntimeException e) {
+                    // leave unprobed — retry next read
+                }
+            }
+        }
+        if (morphTempleSeamDone && morphReligionSeamDone && !morphAbsenceWarned
+                && templesMethod == null && religionMethod == null) {
+            morphAbsenceWarned = true;
+            logger.warning("ArgutusFaith morph seam NOT FOUND (no manager().temples() / religion(String)) - "
+                    + "the morph rite, church traits and beacons have no churches to read until the seam is readable.");
+        }
+    }
+
+    private TempleInfo flattenTemple(Object temple) {
+        if (temple == null || templeReligionIdMethod == null || templeLocRefMethod == null) return null;
+        try {
+            Object rid = templeReligionIdMethod.invoke(temple);
+            Object lref = templeLocRefMethod.invoke(temple);
+            if (rid == null) return null;
+            return new TempleInfo(String.valueOf(rid), lref == null ? "" : String.valueOf(lref));
+        } catch (ReflectiveOperationException e) {
+            return null;
+        }
+    }
+
+    /** Every registered temple of every church (empty when the seam cannot answer). */
+    public List<TempleInfo> temples() {
+        if (!resolve()) return List.of();
+        probeMorphSeam();
+        if (templesMethod == null || managerMethod == null) return List.of();
+        try {
+            Object manager = managerMethod.invoke(faithPlugin);
+            if (manager == null) return List.of();
+            Object v = templesMethod.invoke(manager);
+            if (v instanceof List<?> list) {
+                java.util.List<TempleInfo> out = new java.util.ArrayList<>();
+                for (Object t : list) {
+                    TempleInfo info = flattenTemple(t);
+                    if (info != null) out.add(info);
+                }
+                return out;
+            }
+            return List.of();
+        } catch (ReflectiveOperationException e) {
+            return List.of();
+        }
+    }
+
+    /** The church whose temple stands nearest the location (Faith's own temple radius rules), or null. */
+    public TempleInfo nearestTemple(org.bukkit.Location loc) {
+        if (loc == null || !resolve()) return null;
+        probeMorphSeam();
+        if (nearestTempleMethod == null || managerMethod == null) return null;
+        try {
+            Object manager = managerMethod.invoke(faithPlugin);
+            if (manager == null) return null;
+            return flattenTemple(nearestTempleMethod.invoke(manager, loc));
+        } catch (ReflectiveOperationException e) {
+            return null;
+        }
+    }
+
+    /** One church's founder facts (the morph rite/designation/bestowal reads), or null when unreadable. */
+    public ReligionInfo religionInfo(String religionId) {
+        if (religionId == null || religionId.isBlank() || !resolve()) return null;
+        probeMorphSeam();
+        if (religionMethod == null || managerMethod == null || religionFounderIdMethod == null) return null;
+        try {
+            Object manager = managerMethod.invoke(faithPlugin);
+            if (manager == null) return null;
+            Object religion = religionMethod.invoke(manager, religionId);
+            if (religion == null) return null;
+            Object type = religionFounderTypeMethod.invoke(religion);
+            Object fid = religionFounderIdMethod.invoke(religion);
+            Object stamp = religionFounderStampedMethod.invoke(religion);
+            Object name = religionNameMethod.invoke(religion);
+            return new ReligionInfo(religionId,
+                    name == null ? religionId : String.valueOf(name),
+                    type == null ? "" : String.valueOf(type),
+                    fid == null ? "" : String.valueOf(fid),
+                    Boolean.TRUE.equals(stamp));
+        } catch (ReflectiveOperationException e) {
+            return null;
+        }
+    }
+
     /** Undeath/Death-tenet faiths welcome the turning (SPEC Door 2). */
     public boolean isDarkFaith(String religionId) {
         for (String t : tenetsOf(religionId)) {

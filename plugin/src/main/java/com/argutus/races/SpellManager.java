@@ -100,6 +100,16 @@ public class SpellManager implements Listener {
 
     /** The /race spell entry point — the same cast path as the interact gesture. */
     public void tryCast(Player player) {
+        // 1.4.17: no spellcraft in form — the shape has no hands. This
+        // guard sits on the ONE cast path, so the gesture, /race spell,
+        // and the hub Cast click all honor it (the morph interact
+        // cancellation alone could not reach the command/GUI entries).
+        if (plugin.getMorphManager() != null
+                && plugin.getMorphManager().isMorphed(player.getUniqueId())) {
+            player.sendActionBar(Component.text(
+                    "The shape has no hands for spellcraft.", NamedTextColor.GRAY));
+            return;
+        }
         Race race = plugin.getRaceManager().getRace(player);
         if (race == null && !plugin.getRaceManager().isVampire(player)) {
             player.sendActionBar(Component.text(noRaceCastRefusal(), NamedTextColor.GOLD));

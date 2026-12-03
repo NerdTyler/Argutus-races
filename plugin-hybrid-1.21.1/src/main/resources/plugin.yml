@@ -1,5 +1,5 @@
 name: ArgutusRaces
-version: 1.4.16-hybrid1
+version: 1.4.17-hybrid1
 main: com.argutus.races.ArgutusRaces
 api-version: '1.21'
 author: Gord (for Argutus Gaming)
@@ -9,6 +9,9 @@ commands:
   race:
     description: Race info, picking, turning and admin tools
     usage: /race <menu|select|confirm|help|perks|info|spell|turn|ritual|accept|decline|cure|status|hub|accident|set|reload>
+  morph:
+    description: Your other shape — take it, wake it at a church rite, light its beacons
+    usage: /morph [status|list|rite|consecrate [form]|beacon|beacons on|off|teach <player>|petition|wild|pilgrimage|honor <player>|grant <player> [form]|<form>]
 permissions:
   argutusraces.admin:
     description: Allows /race set, /race cure <player> and /race reload

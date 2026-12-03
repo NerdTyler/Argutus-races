@@ -1,5 +1,7 @@
 package com.argutus.races;
 
+import com.argutus.races.hook.FaithHook;
+import com.argutus.races.hook.NpcsHook;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Bukkit;
@@ -18,6 +20,8 @@ import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
 
 import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -113,6 +117,37 @@ public class RaceManager {
     private final Map<UUID, Integer> relapseStages = new HashMap<>(); // runtime cache of Faith's stage
     private final Set<UUID> pendingBaseChoice = new HashSet<>();
 
+    // Morph state (1.4.17, persisted per player): the manifestation
+    // roll (once, ever), the held unlock + granting channel, the
+    // first-morph fact (the omen repeats until then), and the personal
+    // church-beacon toggle (absent = config default).
+    private final Set<UUID> morphRolled = new HashSet<>();
+    // PER-FORM unlock record (Tyler's design change): form -> granting
+    // channel, per character. THE one unlock state all twelve
+    // channels write (through grantForm). morphUnlocked/morphSource
+    // as single facts are gone; the store migrates legacy records in.
+    private final Map<UUID, Map<MorphForm, String>> morphForms = new HashMap<>();
+    private final Set<UUID> morphBatRolled = new HashSet<>();
+    private final Map<UUID, MorphForm> morphLastForms = new HashMap<>();
+    private final Map<UUID, Long> morphTeachReadyAt = new HashMap<>();
+    private final Map<UUID, Long> morphPetitions = new HashMap<>();
+    private final Map<UUID, Long> morphDebts = new HashMap<>();
+    private final Map<UUID, Map<String, Long>> morphFeatProgress = new HashMap<>();
+    private final Set<UUID> morphUsed = new HashSet<>();
+    private final Map<UUID, Boolean> morphBeaconToggles = new HashMap<>();
+    private final MorphChurchStore churchStore;
+
+    // Citizen morph state (1.4.17, founder-agnostic): citizens carry
+    // the same one-roll-ever morph discipline in their own records —
+    // they are patient zeros for their lines and churches too. The
+    // retained lineage sire keeps a citizen's sire line readable after
+    // their onset completes (the onset sire itself clears, as before).
+    private final Map<UUID, UUID> citizenLineage = new HashMap<>();
+    private final Map<UUID, Long> citizenTeachReadyAt = new HashMap<>();
+    private final Set<UUID> citizenMorphRolled = new HashSet<>();
+    private final Set<UUID> citizenMorphUnlocked = new HashSet<>();
+    private final Map<UUID, String> citizenMorphSources = new HashMap<>();
+
     // Runtime-only state.
     private final Map<UUID, TurningOffer> offers = new HashMap<>();        // target -> offer
     private final Map<UUID, Long> sireCooldowns = new HashMap<>();          // sire -> ready at
@@ -136,6 +171,7 @@ public class RaceManager {
     public RaceManager(ArgutusRaces plugin) {
         this.plugin = plugin;
         this.store = new RaceStore(plugin.getDataFolder(), plugin.getLogger());
+        this.churchStore = new MorphChurchStore(plugin.getDataFolder(), plugin.getLogger());
         RaceStore.MigrationResult migration = store.migrateLegacy();
         if (migration.migrated()) {
             plugin.getLogger().info("Races storage migration (1.4.5, audit CRIT-1): wrote "
@@ -167,6 +203,21 @@ public class RaceManager {
         vampireHistory.clear();
         relapseStages.clear();
         pendingBaseChoice.clear();
+        morphRolled.clear();
+        morphForms.clear();
+        morphBatRolled.clear();
+        morphLastForms.clear();
+        morphTeachReadyAt.clear();
+        morphPetitions.clear();
+        morphDebts.clear();
+        morphFeatProgress.clear();
+        morphUsed.clear();
+        morphBeaconToggles.clear();
+        citizenLineage.clear();
+        citizenTeachReadyAt.clear();
+        citizenMorphRolled.clear();
+        citizenMorphUnlocked.clear();
+        citizenMorphSources.clear();
         loadedPlayers.clear();
         dirtyPlayers.clear();
         loadedCitizens.clear();
@@ -190,6 +241,7 @@ public class RaceManager {
         RaceStore.PlayerRecord rec = store.readPlayer(uuid);
         if (rec != null) applyRecord(uuid, rec);
         migrateLegacyVampire(uuid);
+        settleMorphState(uuid);
     }
 
     private void ensureLoaded(UUID uuid) {
@@ -199,6 +251,11 @@ public class RaceManager {
     private void loadCitizenFresh(UUID cid) {
         citizenOnsets.remove(cid);
         citizenExposures.remove(cid);
+        citizenLineage.remove(cid);
+        citizenTeachReadyAt.remove(cid);
+        citizenMorphRolled.remove(cid);
+        citizenMorphUnlocked.remove(cid);
+        citizenMorphSources.remove(cid);
         loadedCitizens.add(cid);
         RaceStore.CitizenRecord rec = store.readCitizen(cid);
         if (rec == null) return;
@@ -211,6 +268,21 @@ public class RaceManager {
         if (rec.exposureTimes != null && !rec.exposureTimes.isEmpty()) {
             citizenExposures.put(cid, new ArrayList<>(rec.exposureTimes));
         }
+        if (rec.lineageSire != null) {
+            try {
+                citizenLineage.put(cid, UUID.fromString(rec.lineageSire));
+            } catch (IllegalArgumentException ignored) {
+            }
+        }
+        if (rec.morphTeachReadyAt > 0) citizenTeachReadyAt.put(cid, rec.morphTeachReadyAt);
+        if (rec.morphRolled) citizenMorphRolled.add(cid);
+        if (rec.morphUnlocked) citizenMorphUnlocked.add(cid);
+        if (rec.morphSource != null) citizenMorphSources.put(cid, rec.morphSource);
+        // 1.4.17: a citizen with a races record has entered the system —
+        // their one manifestation roll rides this load (citizen
+        // creation/onset time), stored once, exactly as a player's.
+        rollCitizenManifestation(cid);
+        if (dirtyCitizens.contains(cid)) flushCitizen(cid);
     }
 
     private void ensureCitizenLoaded(UUID cid) {
@@ -255,6 +327,22 @@ public class RaceManager {
             } catch (IllegalArgumentException ignored) {
             }
         }
+        if (rec.morphRolled) morphRolled.add(uuid);
+        if (rec.morphBatRolled) morphBatRolled.add(uuid);
+        Map<MorphForm, String> grants = new EnumMap<>(MorphForm.class);
+        for (Map.Entry<String, String> e : rec.morphForms.entrySet()) {
+            MorphForm f = MorphForm.fromName(e.getKey());
+            if (f != null) grants.put(f, e.getValue());
+        }
+        if (!grants.isEmpty()) morphForms.put(uuid, grants);
+        MorphForm lastForm = MorphForm.fromName(rec.morphLastForm);
+        if (lastForm != null) morphLastForms.put(uuid, lastForm);
+        if (rec.morphTeachReadyAt > 0) morphTeachReadyAt.put(uuid, rec.morphTeachReadyAt);
+        if (rec.morphPetitionAt > 0) morphPetitions.put(uuid, rec.morphPetitionAt);
+        if (rec.morphDebtUntil > 0) morphDebts.put(uuid, rec.morphDebtUntil);
+        if (!rec.morphFeats.isEmpty()) morphFeatProgress.put(uuid, new HashMap<>(rec.morphFeats));
+        if (rec.morphUsed) morphUsed.add(uuid);
+        if (rec.morphBeacons != null) morphBeaconToggles.put(uuid, rec.morphBeacons);
     }
 
     private RaceStore.PlayerRecord recordFromMaps(UUID uuid) {
@@ -290,6 +378,33 @@ public class RaceManager {
             rec.lineageRitual = entry.ritual;
             rec.lineageBestowed = entry.bestowed;
         }
+        rec.morphRolled = morphRolled.contains(uuid);
+        rec.morphBatRolled = morphBatRolled.contains(uuid);
+        Map<MorphForm, String> grantsNow = morphForms.get(uuid);
+        if (grantsNow != null) {
+            for (Map.Entry<MorphForm, String> e : grantsNow.entrySet()) {
+                rec.morphForms.put(e.getKey().name(), e.getValue());
+            }
+            // The legacy pair mirrors the default form's grant so any
+            // older reader of the file still sees a truthful unlock.
+            MorphForm primary = MorphForm.forIdentity(races.get(uuid), subraces.get(uuid) == Subrace.VAMPIRE);
+            if (primary != null && grantsNow.containsKey(primary)) {
+                rec.morphUnlocked = true;
+                rec.morphSource = grantsNow.get(primary);
+            }
+        }
+        MorphForm lastNow = morphLastForms.get(uuid);
+        rec.morphLastForm = lastNow == null ? null : lastNow.name();
+        Long tr = morphTeachReadyAt.get(uuid);
+        rec.morphTeachReadyAt = tr == null ? 0L : tr;
+        Long pet = morphPetitions.get(uuid);
+        rec.morphPetitionAt = pet == null ? 0L : pet;
+        Long debt = morphDebts.get(uuid);
+        rec.morphDebtUntil = debt == null ? 0L : debt;
+        Map<String, Long> featsNow = morphFeatProgress.get(uuid);
+        if (featsNow != null) rec.morphFeats.putAll(featsNow);
+        rec.morphUsed = morphUsed.contains(uuid);
+        rec.morphBeacons = morphBeaconToggles.get(uuid);
         return rec;
     }
 
@@ -302,6 +417,13 @@ public class RaceManager {
         }
         List<Long> exp = citizenExposures.get(cid);
         if (exp != null) rec.exposureTimes = new ArrayList<>(exp);
+        UUID lineageSire = citizenLineage.get(cid);
+        if (lineageSire != null) rec.lineageSire = lineageSire.toString();
+        rec.morphRolled = citizenMorphRolled.contains(cid);
+        rec.morphUnlocked = citizenMorphUnlocked.contains(cid);
+        rec.morphSource = citizenMorphSources.get(cid);
+        Long ctr = citizenTeachReadyAt.get(cid);
+        rec.morphTeachReadyAt = ctr == null ? 0L : ctr;
         return rec;
     }
 
@@ -317,6 +439,16 @@ public class RaceManager {
         lineage.remove(uuid);
         vampireHistory.remove(uuid);
         pendingBaseChoice.remove(uuid);
+        morphRolled.remove(uuid);
+        morphForms.remove(uuid);
+        morphBatRolled.remove(uuid);
+        morphLastForms.remove(uuid);
+        morphTeachReadyAt.remove(uuid);
+        morphPetitions.remove(uuid);
+        morphDebts.remove(uuid);
+        morphFeatProgress.remove(uuid);
+        morphUsed.remove(uuid);
+        morphBeaconToggles.remove(uuid);
         relapseStages.remove(uuid);
         loadedPlayers.remove(uuid);
         dirtyPlayers.remove(uuid);
@@ -497,6 +629,7 @@ public class RaceManager {
         races.put(uuid, race);
         pendingBaseChoice.remove(uuid);
         staged.remove(uuid);
+        rollBaseManifestation(uuid); // 1.4.17: the base-form roll rides race-set (persisted by the save below)
         if (subrace != null) {
             boolean newlyCarried = subraces.get(uuid) != subrace;
             subraces.put(uuid, subrace);
@@ -662,6 +795,7 @@ public class RaceManager {
         }
         pendingTurnings.remove(uuid);
         onsets.remove(uuid);
+        rollBatManifestation(uuid); // 1.4.17: a turning rolls for the BAT — independent of the base roll
         save();
         Bukkit.getPluginManager().callEvent(new SubraceGrantedEvent(uuid, subrace, source, sire));
         Player online = Bukkit.getPlayer(uuid);
@@ -1031,6 +1165,9 @@ public class RaceManager {
         ensureCitizenLoaded(citizenId);
         if (citizenOnsets.containsKey(citizenId)) return false;
         citizenOnsets.put(citizenId, new OnsetState(sire, System.currentTimeMillis()));
+        // 1.4.17: the sire is RETAINED as the citizen's lineage sire from
+        // the start, so their sire line survives the onset's completion.
+        if (sire != null) citizenLineage.put(citizenId, sire);
         touchCitizen(citizenId);
         save();
         return true;
@@ -1093,6 +1230,10 @@ public class RaceManager {
     }
 
     public void completeCitizenOnset(UUID citizenId) {
+        OnsetState onset = citizenOnsets.get(citizenId);
+        // 1.4.17: retain the sire past completion (covers onsets that
+        // began before the retained-lineage field existed).
+        if (onset != null && onset.sire() != null) citizenLineage.put(citizenId, onset.sire());
         citizenOnsets.remove(citizenId);
         citizenExposures.remove(citizenId);
         touchCitizen(citizenId);
@@ -1138,6 +1279,639 @@ public class RaceManager {
 
     public void clearStaged(UUID uuid) {
         staged.remove(uuid);
+    }
+
+    // ------------------------------------------------------------- morph (1.4.17)
+
+    /** The church-trait/beacon store (morph-churches.yml, shared across both servers). */
+    public MorphChurchStore churchStore() {
+        return churchStore;
+    }
+
+    /** The shape this character takes when morphed (vampire precedence lives in MorphForm). */
+    public MorphForm formOf(UUID uuid) {
+        if (uuid == null) return null;
+        ensureLoaded(uuid);
+        return MorphForm.forIdentity(races.get(uuid), isVampire(uuid));
+    }
+
+    /**
+     * The disk-aware twin of {@link #formOf}: reads maps when loaded,
+     * the record file otherwise (offline founders/sires) — and, the
+     * founder-agnostic half, falls through to the CITIZEN identity
+     * (the NpcsHook record's race/subrace) when no player identity
+     * answers, so an NPC founder's shape resolves exactly as a
+     * player's does.
+     */
+    public MorphForm formOfStored(UUID uuid) {
+        if (uuid == null) return null;
+        MorphForm form = MorphForm.forIdentity(raceStored(uuid), isVampireStored(uuid));
+        return form != null ? form : citizenFormOf(uuid);
+    }
+
+    /** A citizen's shape from their NPCs record (race + Vampire subrace), or null when unreadable. */
+    public MorphForm citizenFormOf(UUID citizenId) {
+        if (citizenId == null) return null;
+        NpcsHook.CitizenInfo info = plugin.getNpcsHook().citizen(citizenId);
+        if (info == null) return null;
+        return MorphForm.forIdentity(Race.fromName(info.race()), info.alreadyVampire());
+    }
+
+    private Race raceStored(UUID uuid) {
+        if (uuid == null) return null;
+        if (loadedPlayers.contains(uuid)) return races.get(uuid);
+        RaceStore.PlayerRecord rec = store.readPlayer(uuid);
+        return rec == null ? null : Race.fromName(rec.race);
+    }
+
+    private boolean isVampireStored(UUID uuid) {
+        if (uuid == null) return false;
+        if (loadedPlayers.contains(uuid)) {
+            return subraces.get(uuid) == Subrace.VAMPIRE || races.get(uuid) == Race.VAMPIRE;
+        }
+        RaceStore.PlayerRecord rec = store.readPlayer(uuid);
+        if (rec != null) {
+            return Subrace.VAMPIRE == Subrace.fromName(rec.subrace)
+                    || Race.VAMPIRE == Race.fromName(rec.race);
+        }
+        // Founder-agnostic: a citizen's vampirism lives on their NPCs record.
+        NpcsHook.CitizenInfo info = plugin.getNpcsHook().citizen(uuid);
+        return info != null && info.alreadyVampire();
+    }
+
+    private UUID lineageSireStored(UUID uuid) {
+        if (uuid == null) return null;
+        if (loadedPlayers.contains(uuid)) {
+            LineageEntry e = lineage.get(uuid);
+            return e == null ? null : e.sire;
+        }
+        RaceStore.PlayerRecord rec = store.readPlayer(uuid);
+        if (rec != null && rec.hasLineage && rec.lineageSire != null) {
+            try {
+                return UUID.fromString(rec.lineageSire);
+            } catch (IllegalArgumentException ignored) {
+                return null;
+            }
+        }
+        if (rec != null) return null; // a player record with no lineage: no citizen line behind it
+        // Founder-agnostic: a citizen's retained lineage sire.
+        ensureCitizenLoaded(uuid);
+        return citizenLineage.get(uuid);
+    }
+
+    /**
+     * CHANNEL 1 for citizens: a citizen's one manifestation roll, ever
+     * — same pure function, same config chance, stored in the citizen
+     * record. Rides the citizen's first races load (creation/onset
+     * time). NPC vampires roll for the bat on the same terms; every
+     * citizen race rolls for its own shape.
+     */
+    public boolean rollCitizenManifestation(UUID citizenId) {
+        if (citizenId == null || citizenMorphRolled.contains(citizenId)) return false;
+        citizenMorphRolled.add(citizenId);
+        boolean hit = MorphLogic.manifests(citizenId,
+                plugin.getConfig().getDouble("morph.manifestation-chance", 0.07));
+        if (hit) {
+            citizenMorphUnlocked.add(citizenId);
+            citizenMorphSources.put(citizenId, "MANIFESTATION");
+        }
+        touchCitizen(citizenId);
+        return hit;
+    }
+
+    /**
+     * The citizen bestowal seam: grants a citizen the stored morph
+     * unlock through a named channel (the citizen twin of
+     * {@link #grantMorphUnlock} — the write an NPCs-driven citizen
+     * rite lands through). Returns true when newly granted.
+     */
+    public boolean grantCitizenMorphUnlock(UUID citizenId, String source) {
+        if (citizenId == null) return false;
+        ensureCitizenLoaded(citizenId);
+        if (citizenMorphUnlocked.contains(citizenId)) return false;
+        citizenMorphUnlocked.add(citizenId);
+        citizenMorphRolled.add(citizenId);
+        if (source != null) citizenMorphSources.put(citizenId, source);
+        touchCitizen(citizenId);
+        save();
+        return true;
+    }
+
+    /** Does this character have a recorded lineage sire? (The denial messaging's line test.) */
+    public boolean hasLineageSire(UUID uuid) {
+        return lineageSireStored(uuid) != null;
+    }
+
+    /** A citizen's stored morph unlock (their own record only — the founder read). */
+    public boolean citizenMorphUnlocked(UUID citizenId) {
+        if (citizenId == null) return false;
+        ensureCitizenLoaded(citizenId);
+        return citizenMorphUnlocked.contains(citizenId);
+    }
+
+    /**
+     * The vampire lineage channel as a LIVE check (channel 3): true
+     * when the character's recorded sire currently HOLDS the bat — by
+     * their own stored grant, or by their own sire line in turn.
+     * Recomputed on every call (never snapshotted); the visited set
+     * keeps a malformed cycle from looping. The line gates the BAT
+     * specifically (per-form model) — no other form travels by blood.
+     */
+    private boolean sireLineHolds(UUID uuid, Set<UUID> seen) {
+        if (!isVampireStored(uuid)) return false;
+        UUID sire = lineageSireStored(uuid);
+        if (sire == null || !seen.add(sire)) return false;
+        return MorphLogic.formAccessible(hasFormStored(sire, MorphForm.BAT), MorphForm.BAT,
+                isVampireStored(sire), sireLineHolds(sire, seen));
+    }
+
+    /** The live sire-line read (the bat, through any depth of holding sires). */
+    public boolean sireLineHolds(UUID uuid) {
+        return uuid != null && sireLineHolds(uuid, new HashSet<>());
+    }
+
+    /**
+     * THE per-form held read (disk-aware): does this character HOLD
+     * this form — a stored grant through any channel? Tyler holds the
+     * BAT by settled grant. Citizens hold only their native form,
+     * through their citizen record.
+     */
+    public boolean hasFormStored(UUID uuid, MorphForm form) {
+        if (uuid == null || form == null) return false;
+        if (SubraceLogic.TYLER_UUID.equals(uuid.toString()) && form == MorphForm.BAT) return true;
+        if (loadedPlayers.contains(uuid)) {
+            Map<MorphForm, String> grants = morphForms.get(uuid);
+            return grants != null && grants.containsKey(form);
+        }
+        RaceStore.PlayerRecord rec = store.readPlayer(uuid);
+        if (rec != null) return rec.morphForms.containsKey(form.name());
+        ensureCitizenLoaded(uuid);
+        return citizenMorphUnlocked.contains(uuid) && citizenFormOf(uuid) == form;
+    }
+
+    /** Every form this character holds (stored grants; Tyler's bat included). */
+    public Set<MorphForm> formsHeld(UUID uuid) {
+        Set<MorphForm> out = EnumSet.noneOf(MorphForm.class);
+        if (uuid == null) return out;
+        ensureLoaded(uuid);
+        Map<MorphForm, String> grants = morphForms.get(uuid);
+        if (grants != null) out.addAll(grants.keySet());
+        if (SubraceLogic.TYLER_UUID.equals(uuid.toString())) out.add(MorphForm.BAT);
+        return out;
+    }
+
+    /** Which channel granted this form (MANIFESTATION / RITE / MENTOR / ...), or null. */
+    public String morphSourceOf(UUID uuid, MorphForm form) {
+        if (uuid == null || form == null) return null;
+        if (SubraceLogic.TYLER_UUID.equals(uuid.toString()) && form == MorphForm.BAT) return "GRANT";
+        ensureLoaded(uuid);
+        Map<MorphForm, String> grants = morphForms.get(uuid);
+        return grants == null ? null : grants.get(form);
+    }
+
+    /** Per-form access: a held grant, or — the bat only — the live sire line. */
+    public boolean formAccessible(UUID uuid, MorphForm form) {
+        if (uuid == null || form == null) return false;
+        return MorphLogic.formAccessible(hasFormStored(uuid, form), form,
+                isVampireStored(uuid), sireLineHolds(uuid));
+    }
+
+    /** The base race's own form (a vampire's SECOND native form; the bat is separate). */
+    public MorphForm baseFormOf(UUID uuid) {
+        return MorphForm.baseForm(raceStored(uuid));
+    }
+
+    /**
+     * The form plain /morph takes (MorphLogic.defaultFormPick):
+     * a vampire's bat first, then last-used, then native, then any.
+     */
+    public MorphForm defaultForm(UUID uuid) {
+        if (uuid == null) return null;
+        ensureLoaded(uuid);
+        return MorphLogic.defaultFormPick(isVampireStored(uuid), formAccessible(uuid, MorphForm.BAT),
+                morphLastForms.get(uuid), formsHeld(uuid), baseFormOf(uuid));
+    }
+
+    /** THE morph gate read: the character has a default form to take. No cooldown exists to consult. */
+    public boolean canMorph(UUID uuid) {
+        return defaultForm(uuid) != null;
+    }
+
+    /** Per-form gate read for /morph <form>. */
+    public boolean canMorphForm(UUID uuid, MorphForm form) {
+        return formAccessible(uuid, form);
+    }
+
+    public boolean morphUsed(UUID uuid) {
+        ensureLoaded(uuid);
+        return morphUsed.contains(uuid);
+    }
+
+    /** A morph was taken: the omen stops, and the form becomes the last-used default candidate. */
+    public void markMorphUsed(UUID uuid, MorphForm form) {
+        ensureLoaded(uuid);
+        boolean changed = morphUsed.add(uuid);
+        if (form != null && morphLastForms.put(uuid, form) != form) changed = true;
+        if (changed) {
+            touch(uuid);
+            save();
+        }
+    }
+
+    /**
+     * THE ONE WRITE every unlock channel lands through (all twelve):
+     * grants FORM to the character with the channel as provenance.
+     * The first channel to grant a form keeps the provenance. Returns
+     * true when this call newly granted.
+     */
+    public boolean grantForm(UUID uuid, MorphForm form, String source) {
+        if (uuid == null || form == null) return false;
+        ensureLoaded(uuid);
+        Map<MorphForm, String> grants = morphForms.computeIfAbsent(uuid, k -> new EnumMap<>(MorphForm.class));
+        if (grants.containsKey(form)) return false;
+        grants.put(form, source == null ? "GRANT" : source);
+        touch(uuid);
+        save();
+        return true;
+    }
+
+    /**
+     * The unnamed grant (admin / tournament boon without a named
+     * form): the character's default grant form — the bat for a
+     * vampire, else the base form.
+     */
+    public boolean grantMorphUnlock(UUID uuid, String source) {
+        if (uuid == null) return false;
+        MorphForm form = isVampireStored(uuid) ? MorphForm.BAT : baseFormOf(uuid);
+        return form != null && grantForm(uuid, form, source);
+    }
+
+    /**
+     * CHANNEL 1 — MANIFESTATION, the base form: the character's one
+     * race roll, ever (at race-set, or first login for existing
+     * characters). Pure function of the UUID; stored immediately.
+     */
+    public boolean rollBaseManifestation(UUID uuid) {
+        if (uuid == null || morphRolled.contains(uuid)) return false;
+        morphRolled.add(uuid);
+        MorphForm base = baseFormOf(uuid);
+        boolean hit = base != null && MorphLogic.manifests(uuid,
+                plugin.getConfig().getDouble("morph.manifestation-chance", 0.07));
+        if (hit) grantForm(uuid, base, "MANIFESTATION");
+        touch(uuid);
+        return hit;
+    }
+
+    /**
+     * CHANNEL 1 — MANIFESTATION, the bat: the turning roll, its own
+     * one-roll-ever, INDEPENDENT of the base roll (salted function —
+     * a vampire can be born with either, both, or neither).
+     */
+    public boolean rollBatManifestation(UUID uuid) {
+        if (uuid == null || morphBatRolled.contains(uuid)) return false;
+        morphBatRolled.add(uuid);
+        boolean hit = MorphLogic.manifestsBat(uuid,
+                plugin.getConfig().getDouble("morph.manifestation-chance", 0.07));
+        if (hit) grantForm(uuid, MorphForm.BAT, "MANIFESTATION");
+        touch(uuid);
+        return hit;
+    }
+
+    /**
+     * Per-record morph settling at load: (a) TYLER'S GRANT — settled
+     * law (channel 5): the BAT outright, as a data fact in his record;
+     * (b) the first-login rolls for existing characters — the base
+     * roll for anyone with a race, the bat roll for any vampire —
+     * each once, ever.
+     */
+    private void settleMorphState(UUID uuid) {
+        boolean changed = false;
+        if (SubraceLogic.TYLER_UUID.equals(uuid.toString())) {
+            Map<MorphForm, String> grants = morphForms.computeIfAbsent(uuid, k -> new EnumMap<>(MorphForm.class));
+            if (!grants.containsKey(MorphForm.BAT)) {
+                grants.put(MorphForm.BAT, "GRANT");
+                plugin.getLogger().info("Morph grant (settled): " + uuid
+                        + " holds the Bat outright — the founder's grant (channel 5).");
+                changed = true;
+            }
+        }
+        if (!morphRolled.contains(uuid) && races.get(uuid) != null) {
+            rollBaseManifestation(uuid);
+            changed = true;
+        }
+        if (!morphBatRolled.contains(uuid) && isVampire(uuid)) {
+            rollBatManifestation(uuid);
+            changed = true;
+        }
+        if (changed) {
+            touch(uuid);
+            flushPlayer(uuid);
+        }
+    }
+
+    // ------------------------------------------------- avenues (1.4.17 expansion)
+
+    private boolean avenueEnabled(String name) {
+        return plugin.getConfig().getBoolean("morph.avenues." + name + ".enabled", true);
+    }
+
+    /** A character's teachable form: their native form if held, else their default form. */
+    public MorphForm teachableForm(UUID uuid) {
+        MorphForm base = baseFormOf(uuid);
+        if (base != null && hasFormStored(uuid, base)) return base;
+        if (isVampireStored(uuid) && hasFormStored(uuid, MorphForm.BAT)) return MorphForm.BAT;
+        return defaultForm(uuid);
+    }
+
+    /** MENTORSHIP decision for a teacher -> target pair (the form is the teacher's teachable form). */
+    public AvenueLogic.TeachDecision teachDecisionFor(UUID teacher, UUID target) {
+        MorphForm form = teacher == null ? null : teachableForm(teacher);
+        long readyAt = teacher == null ? 0L : morphTeachReadyAt.getOrDefault(teacher, 0L);
+        return AvenueLogic.teachDecision(avenueEnabled("mentorship"),
+                teacher != null && teacher.equals(target), form != null,
+                target != null && form != null && hasFormStored(target, form),
+                System.currentTimeMillis() >= readyAt);
+    }
+
+    /** MENTORSHIP lands: the target gains the teacher's teachable form; the TEACHER pays the cooldown. */
+    public MorphForm applyTeach(UUID teacher, UUID target) {
+        MorphForm form = teachableForm(teacher);
+        if (form == null || !grantForm(target, form, "MENTOR")) return null;
+        long days = plugin.getConfig().getLong("morph.avenues.mentorship.teacher-cooldown-days", 7L);
+        morphTeachReadyAt.put(teacher, System.currentTimeMillis() + Math.max(0L, days) * 86_400_000L);
+        touch(teacher);
+        save();
+        return form;
+    }
+
+    /** NPC MENTORS: the open-petition state (races-side; citizens deciding is NPCs-plugin follow-up). */
+    public void openPetition(UUID uuid) {
+        ensureLoaded(uuid);
+        morphPetitions.put(uuid, System.currentTimeMillis());
+        touch(uuid);
+        save();
+    }
+
+    public boolean hasOpenPetition(UUID uuid) {
+        if (uuid == null) return false;
+        ensureLoaded(uuid);
+        return morphPetitions.containsKey(uuid);
+    }
+
+    public void clearPetition(UUID uuid) {
+        if (uuid == null) return;
+        ensureLoaded(uuid);
+        if (morphPetitions.remove(uuid) != null) {
+            touch(uuid);
+            save();
+        }
+    }
+
+    /** NPC MENTORS decision for a citizen -> petitioner pair. */
+    public AvenueLogic.InitiateDecision initiateDecisionFor(UUID citizenId, UUID target) {
+        MorphForm form = citizenFormOf(citizenId);
+        long readyAt = citizenTeachReadyAt.getOrDefault(citizenId, 0L);
+        return AvenueLogic.initiateDecision(avenueEnabled("npc-mentors"),
+                form != null && citizenMorphUnlocked(citizenId),
+                target != null && form != null && hasFormStored(target, form),
+                System.currentTimeMillis() >= readyAt);
+    }
+
+    /**
+     * NPC MENTORS lands (the seam the NPCs plugin drives when a
+     * citizen initiates): the petitioner gains the citizen's native
+     * form; the CITIZEN pays the teacher cooldown.
+     */
+    public MorphForm applyInitiate(UUID citizenId, UUID target) {
+        MorphForm form = citizenFormOf(citizenId);
+        if (form == null || !grantForm(target, form, "MENTOR_NPC")) return null;
+        long days = plugin.getConfig().getLong("morph.avenues.npc-mentors.teacher-cooldown-days", 7L);
+        citizenTeachReadyAt.put(citizenId, System.currentTimeMillis() + Math.max(0L, days) * 86_400_000L);
+        touchCitizen(citizenId);
+        save();
+        clearPetition(target);
+        return form;
+    }
+
+    /** FACTION HONOR decision (leadership read through the Factions hook; treasury cost is follow-up). */
+    public AvenueLogic.HonorDecision honorDecisionFor(UUID leader, UUID target) {
+        MorphForm form = leader == null ? null : teachableForm(leader);
+        return AvenueLogic.honorDecision(avenueEnabled("faction-honor"),
+                leader != null && target != null && plugin.getFactionsHook().isFactionLeader(leader, target),
+                form != null, target != null && form != null && hasFormStored(target, form));
+    }
+
+    /** FACTION HONOR lands: the member gains the leader's teachable form as an honor. */
+    public MorphForm applyHonor(UUID leader, UUID target) {
+        MorphForm form = teachableForm(leader);
+        if (form == null || !grantForm(target, form, "HONOR")) return null;
+        return form;
+    }
+
+    /** THE DEEP DRINK decision for a drinker -> target pair. */
+    public AvenueLogic.DeepDrinkDecision deepDrinkDecisionFor(UUID drinker, UUID target) {
+        return AvenueLogic.deepDrinkDecision(avenueEnabled("deep-drink"),
+                drinker != null && hasFormStored(drinker, MorphForm.BAT),
+                target != null && isVampireStored(target),
+                target != null && hasFormStored(target, MorphForm.BAT),
+                target != null && target.equals(lineageSireStored(drinker)),
+                drinker != null && inBloodDebt(drinker));
+    }
+
+    /** Blood debt: a failed deep drink's consequence horizon. */
+    public boolean inBloodDebt(UUID uuid) {
+        ensureLoaded(uuid);
+        Long until = morphDebts.get(uuid);
+        return until != null && System.currentTimeMillis() < until;
+    }
+
+    /**
+     * THE DEEP DRINK resolves: success grants the bat (DEEP_DRINK);
+     * failure lays a blood debt — the drinker is weakened and barred
+     * from another deep drink for the config horizon. Returns the form
+     * on success, null on failure.
+     */
+    public MorphForm applyDeepDrink(UUID drinker, boolean success) {
+        if (success) {
+            return grantForm(drinker, MorphForm.BAT, "DEEP_DRINK") ? MorphForm.BAT : null;
+        }
+        long hours = plugin.getConfig().getLong("morph.avenues.deep-drink.debt-hours", 24L);
+        morphDebts.put(drinker, System.currentTimeMillis() + Math.max(0L, hours) * 3_600_000L);
+        touch(drinker);
+        save();
+        return null;
+    }
+
+    /** The deep-drink success roll (config chance; runtime randomness — the OUTCOME is what's stored). */
+    public boolean deepDrinkRolls() {
+        double chance = plugin.getConfig().getDouble("morph.avenues.deep-drink.chance", 0.25);
+        return java.util.concurrent.ThreadLocalRandom.current().nextDouble() < chance;
+    }
+
+    /** THEMATIC FEATS: the quiet counters (persisted per player). */
+    public long featProgress(UUID uuid, String key) {
+        if (uuid == null || key == null) return 0L;
+        ensureLoaded(uuid);
+        Map<String, Long> feats = morphFeatProgress.get(uuid);
+        return feats == null ? 0L : feats.getOrDefault(key, 0L);
+    }
+
+    /** Adds feat progress; returns the new total. The completion grant is the caller's (MorphManager). */
+    public long addFeatProgress(UUID uuid, String key, long delta) {
+        if (uuid == null || key == null || delta == 0L) return featProgress(uuid, key);
+        ensureLoaded(uuid);
+        Map<String, Long> feats = morphFeatProgress.computeIfAbsent(uuid, k -> new HashMap<>());
+        long total = feats.getOrDefault(key, 0L) + delta;
+        feats.put(key, total);
+        touch(uuid);
+        save();
+        return total;
+    }
+
+    /** Config-defined sites for an avenue root (wild-sites / pilgrimage): form -> world,x,y,z,radius. */
+    public List<AvenueLogic.Site> avenueSites(String root) {
+        List<AvenueLogic.Site> out = new ArrayList<>();
+        org.bukkit.configuration.ConfigurationSection sec =
+                plugin.getConfig().getConfigurationSection("morph.avenues." + root + ".sites");
+        if (sec == null) return out;
+        for (String key : sec.getKeys(false)) {
+            MorphForm form = MorphForm.fromName(key);
+            if (form == null) continue;
+            org.bukkit.configuration.ConfigurationSection site = sec.getConfigurationSection(key);
+            if (site == null) continue;
+            String world = site.getString("world");
+            if (world == null) continue;
+            out.add(new AvenueLogic.Site(form, world,
+                    site.getDouble("x"), site.getDouble("y"), site.getDouble("z"),
+                    site.getDouble("radius", 6.0)));
+        }
+        return out;
+    }
+
+    // ------------------------------------------ founder gate + designation
+
+    /**
+     * THE FOUNDER GATE (Tyler's narrowing, 2026-12-03): may this
+     * founder's church TEACH — designate a trait, and bestow through
+     * the rite? Player founders: always. NPC-citizen founders: only
+     * when their faction is NPC-led (a player faction's religious
+     * landscape stays under player control). A founder with neither a
+     * player record nor a citizen record is unverifiable and fails
+     * CLOSED, as does any unreadable step of the citizen chain.
+     * Citizens' personal rolls and sire lines are NOT gated — only
+     * church-founding is.
+     */
+    public boolean founderMayTeach(UUID founderId) {
+        if (founderId == null) return false;
+        NpcsHook.CitizenInfo info = plugin.getNpcsHook().citizen(founderId);
+        if (info != null && info.isCitizen()) {
+            return MorphLogic.founderGatePermits(true, citizenFactionNpcLed(founderId, info));
+        }
+        // A player founder (Tyler included) always has a player record.
+        return loadedPlayers.contains(founderId) || store.playerFile(founderId).exists()
+                || SubraceLogic.TYLER_UUID.equals(founderId.toString());
+    }
+
+    /**
+     * Is this citizen's faction NPC-led? The chain, all live reads:
+     * the citizen's faction (their NPCs owner record — ownerType
+     * FACTION + ownerId, the NPCs plugin's own membership fact; the
+     * Factions membership read as fallback) -> the faction's leader
+     * (Factions byId -> leader()) -> the leader is a CITIZEN (the
+     * NPCs record). Any unreadable step answers false (fail closed).
+     */
+    private boolean citizenFactionNpcLed(UUID citizenId, NpcsHook.CitizenInfo info) {
+        UUID factionId = null;
+        if (info != null && "FACTION".equalsIgnoreCase(info.ownerType())) {
+            try {
+                factionId = UUID.fromString(info.ownerId().trim());
+            } catch (IllegalArgumentException | NullPointerException ignored) {
+                factionId = null;
+            }
+        }
+        if (factionId == null) factionId = plugin.getFactionsHook().factionIdOf(citizenId);
+        if (factionId == null) return false;
+        UUID leader = plugin.getFactionsHook().factionLeaderOf(factionId);
+        if (leader == null) return false;
+        NpcsHook.CitizenInfo leaderInfo = plugin.getNpcsHook().citizen(leader);
+        return leaderInfo != null && leaderInfo.isCitizen();
+    }
+
+    /**
+     * THE DESIGNATION SEAM — the one gated path every trait
+     * designation flows through (the /morph consecrate command
+     * for player founders; the NPCs plugin, when it drives citizen
+     * founders, resolves this same method reflectively). The church is
+     * read through the FaithHook (its founder must BE the designator),
+     * the decision is MorphLogic.designateDecision over live reads —
+     * form held, unlock held, founder gate — and only an OK writes
+     * the trait. Returns the decision for the caller's messaging.
+     */
+    public MorphLogic.DesignateDecision designateChurchTrait(String religionId, UUID founderId,
+                                                               MorphForm form) {
+        FaithHook.ReligionInfo info = plugin.getFaithHook().religionInfo(religionId);
+        UUID founder = null;
+        if (info != null && info.founderId() != null && !info.founderId().isBlank()) {
+            try {
+                founder = UUID.fromString(info.founderId().trim());
+            } catch (IllegalArgumentException ignored) {
+                founder = null;
+            }
+        }
+        boolean isFounder = founder != null && founder.equals(founderId);
+        // Per-form: the founder designates a form they personally HOLD.
+        MorphLogic.DesignateDecision decision = MorphLogic.designateDecision(
+                isFounder, form != null, form != null && hasFormStored(founderId, form),
+                !isFounder || founderMayTeach(founderId));
+        if (decision == MorphLogic.DesignateDecision.OK) {
+            churchStore.designate(religionId, form, founderId);
+        }
+        return decision;
+    }
+
+    /** The player's personal church-beacon master toggle (stored override, else the config default). */
+    public boolean beaconToggleOn(UUID uuid) {
+        ensureLoaded(uuid);
+        Boolean stored = morphBeaconToggles.get(uuid);
+        return stored != null ? stored
+                : plugin.getConfig().getBoolean("morph.beacons.default-on", true);
+    }
+
+    public void setBeaconToggle(UUID uuid, boolean on) {
+        ensureLoaded(uuid);
+        morphBeaconToggles.put(uuid, on);
+        touch(uuid);
+        save();
+    }
+
+    // ------------------------------------------- NPC seam (1.4.17)
+
+    /**
+     * THE MORPH SEAM for Argutus NPCs — the exact reflective reads the
+     * NPCs plugin resolves (the hasRace(UUID) pattern: public methods
+     * on RaceManager, one read behind each, null-safe):
+     *   public boolean isMorphed(UUID)        — the player is in form now
+     *   public String morphFormOf(UUID)       — the form's name ("BAT", "IRON_GOLEM", ...), null when not morphed
+     *   public boolean morphReadsHostile(UUID) — the form is a hostile presence (Blaze/Hoglin) to guards
+     * Morph state is runtime (MorphManager); these delegate to it and
+     * answer "not morphed" before it is wired.
+     */
+    public boolean isMorphed(UUID uuid) {
+        MorphManager mm = plugin.getMorphManager();
+        return uuid != null && mm != null && mm.isMorphed(uuid);
+    }
+
+    /** The live form of a morphed player (seam twin of {@link #isMorphed}); null when not morphed. */
+    public String morphFormOf(UUID uuid) {
+        MorphManager mm = plugin.getMorphManager();
+        MorphForm form = (uuid == null || mm == null) ? null : mm.activeForm(uuid);
+        return form == null ? null : form.name();
+    }
+
+    /** The guard read: a morphed player whose shape is a hostile presence (Blaze/Hoglin). */
+    public boolean morphReadsHostile(UUID uuid) {
+        MorphManager mm = plugin.getMorphManager();
+        return mm != null && MorphLogic.readsHostile(mm.activeForm(uuid));
     }
 
     // ------------------------------------------------------------- attributes

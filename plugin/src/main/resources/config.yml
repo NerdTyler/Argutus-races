@@ -254,3 +254,147 @@ subrace:
 blood-demon:
   ward-minutes: 5
   ward-warn-seconds: 30
+
+# ---------------------------------------------------------------
+# MORPHS — the other shape (1.4.17, Tyler's rulings 2026-12-03).
+# Every race has ONE shape (the MorphForm table in code — Vampire
+# subrace -> Bat, Aarakocra -> Parrot, Tiefling -> Goat, Demon ->
+# Blaze, Merfolk -> Dolphin, Treant -> Bee, Halfling -> Rabbit,
+# Orc -> Hoglin, Dwarf -> Iron Golem, Elf -> Allay, Human -> Horse;
+# a vampire's shape is the Bat whatever the base race).
+# Morphing is LOCKED until a channel wakes it: (1) MANIFESTATION —
+# one random roll per character, ever (race-set / turning / first
+# login), chance below; (2) the CHURCH RITE — a church carries one
+# morph trait set by its founder, and the rite at its temple (with
+# the offering below) wakes the shape in a seeker whose form it is;
+# (3) VAMPIRE LINEAGE — a vampire morphs while their sire holds the
+# unlock (live check); (4) a VAMPIRE CHURCH whose founder holds the
+# bat trait bestows it on vampires at the rite; (5) Tyler's own
+# character holds it by grant (settled in code).
+# In form: invisible player + a REAL creature glued to them; mobs
+# never target the player, damage to the creature routes to the
+# player, damage knocks the shape off (the plugin's own sun/acid
+# burns burn IN form instead), no attacking or interacting, and a
+# SLOW hunger burn — a shape is for living in, not a sprint.
+# There is NO shift cooldown: flickering is allowed (Tyler's ruling).
+# ---------------------------------------------------------------
+morph:
+  # Channel 1: probability the one-time roll manifests the shape.
+  manifestation-chance: 0.07
+  # The slow burn: one food point per this many minutes in form.
+  # 12 -> a full hunger bar (20 points) sustains ~4 hours of RP.
+  # Deliberately NOT the Aarakocra flight burn (3 seconds a point).
+  hunger-minutes-per-point: 12
+  rite:
+    # Standing-at-a-temple distance for the rite / consecration / beacon.
+    radius: 12.0
+    # Consumed on a successful rite only (the Door 4 discipline).
+    offerings:
+      HONEYCOMB: 2
+      GLOW_BERRIES: 8
+  # Per-form SCALE overrides while morphed (the MorphForm table rules
+  # when a line is absent/invalid). Bat at 0.5 stands 0.9 blocks tall
+  # and fits a 1-block hole; the Iron Golem is the one form that
+  # scales UP. Exiting always restores the race height (heights:).
+  scale:
+    bat: 0.5
+    parrot: 0.5
+    goat: 0.7
+    blaze: 1.0
+    dolphin: 0.6
+    bee: 0.35
+    rabbit: 0.3
+    hoglin: 0.8
+    iron_golem: 1.5
+    allay: 0.35
+    horse: 0.9
+  beacons:
+    # A player's personal master toggle for SEEING church beacons
+    # starts here until they set their own (/morph beacons).
+    default-on: true
+    # How far a lit beacon's light column is drawn.
+    render-distance: 64.0
+  combat:
+    # Form-health pools (the creature's vanilla HP) refill only after
+    # this long out of form — re-morphing sooner resumes the drained
+    # pool, so flickering is no refill exploit.
+    pool-refill-seconds: 60
+    # The Blaze morph's fireball volley (attack input while morphed).
+    blaze-volley-cooldown-ms: 1500
+  avenues:
+    # The nine additional doors (channels 4-12 of twelve). Every one
+    # is a module: switch it off or tune it here, no rebuild. Every
+    # door writes the SAME per-form unlock record.
+    mentorship:
+      enabled: true
+      # The cost lands on the TEACHER: after teaching, they cannot
+      # teach again for this many real days.
+      teacher-cooldown-days: 7
+    npc-mentors:
+      enabled: true
+      teacher-cooldown-days: 7
+    wild-sites:
+      enabled: true
+      # Sacred places, per form. EMPTY by design: coordinates are
+      # world facts only server ops know — set them per server. A
+      # wild rite asks the church rite's offering table.
+      # sites:
+      #   dolphin: { world: world, x: 0.0, y: 62.0, z: 0.0, radius: 6.0 }
+      sites: {}
+    pilgrimage:
+      enabled: true
+      # Reaching the place is the gate; an offering is not asked
+      # unless this is turned on.
+      require-offering: false
+      # Legendary sites / first-churches, per form (same schema as
+      # wild-sites; empty until server ops set real coordinates).
+      sites: {}
+    feats:
+      enabled: true
+      # Quiet counters; reaching the threshold earns the form. Units
+      # per feat are documented in SPEC 1.4.17 (blocks, seconds,
+      # minutes, hearts, altitude, nights, harvests).
+      thresholds:
+        night-vigil: 1
+        long-swim: 3000
+        high-roost: 240
+        the-summit: 180
+        baptism-of-fire: 30
+        hundred-harvests: 100
+        fleetfoot: 5000
+        thick-hide: 200
+        the-long-vigil: 30
+        kindred-song: 60
+        the-long-road: 10000
+    tournament-boon:
+      enabled: true
+    faction-honor:
+      enabled: true
+    relics:
+      enabled: true
+      # The item each form's relic is made from (its identity is the
+      # relic tag, not the material).
+      items:
+        bat: PHANTOM_MEMBRANE
+        parrot: FEATHER
+        goat: GOAT_HORN
+        blaze: BLAZE_ROD
+        dolphin: NAUTILUS_SHELL
+        bee: HONEYCOMB
+        rabbit: RABBIT_FOOT
+        hoglin: LEATHER
+        iron_golem: IRON_INGOT
+        allay: AMETHYST_SHARD
+        horse: GOLDEN_CARROT
+      # Who drops which relic, at what chance. Deleting this whole
+      # section restores the built-in defaults (each creature drops
+      # its OWN relic, rarely). A row needs form + chance.
+      # drops:
+      #   WARDEN: { form: IRON_GOLEM, chance: 0.10 }
+    deep-drink:
+      enabled: true
+      # Drinking a carrier vampire (not your sire): chance the bat
+      # wakes in you. Failure lays a blood debt (weakness + hunger,
+      # and no deep drink again for debt-hours).
+      chance: 0.25
+      debt-hours: 24

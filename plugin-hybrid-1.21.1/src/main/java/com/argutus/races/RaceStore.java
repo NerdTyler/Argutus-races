@@ -57,6 +57,32 @@ public class RaceStore {
         public boolean lineageAccidental;
         public boolean lineageRitual;
         public boolean lineageBestowed;
+        // Morph state (1.4.17): the manifestation roll (once, ever), the
+        // held unlock + which channel granted it, first-morph fact (the
+        // omen repeats until then), and the personal church-beacon
+        // toggle (null = the config default rules).
+        public boolean morphRolled;
+        public boolean morphUnlocked;
+        public String morphSource;
+        public boolean morphUsed;
+        public Boolean morphBeacons;
+        // Per-form unlock record (1.4.17 design change): form name ->
+        // granting channel. THE one unlock state every channel writes.
+        // The legacy morphUnlocked/morphSource pair above is the
+        // pre-per-form shape; readPlayer migrates it into this map.
+        public java.util.Map<String, String> morphForms = new java.util.LinkedHashMap<>();
+        // The vampire turning roll is its own one-roll-ever flag.
+        public boolean morphBatRolled;
+        // Last form taken (the /morph default rule for non-vampires).
+        public String morphLastForm;
+        // Mentorship: when this teacher may teach again (epoch millis).
+        public long morphTeachReadyAt;
+        // NPC mentorship: an open petition's timestamp (0 = none).
+        public long morphPetitionAt;
+        // The Deep Drink: blood-debt horizon (epoch millis, 0 = none).
+        public long morphDebtUntil;
+        // Thematic feats: quiet counters, feat key -> progress.
+        public java.util.Map<String, Long> morphFeats = new java.util.LinkedHashMap<>();
 
         /** True when the record carries no state at all (a player who never interacted). */
         public boolean isEmpty() {
@@ -64,7 +90,10 @@ public class RaceStore {
                     && vampireSince == 0 && wardUntil == 0
                     && turningSire == null && !baseChoicePending
                     && onsetSire == null && (exposureTimes == null || exposureTimes.isEmpty())
-                    && !hasLineage;
+                    && !hasLineage
+                    && !morphRolled && !morphUnlocked && !morphUsed && morphBeacons == null
+                    && morphForms.isEmpty() && !morphBatRolled && morphFeats.isEmpty()
+                    && morphTeachReadyAt == 0 && morphPetitionAt == 0 && morphDebtUntil == 0;
         }
     }
 
@@ -73,9 +102,23 @@ public class RaceStore {
         public String sire;
         public long started;
         public List<Long> exposureTimes = new ArrayList<>();
+        // The citizen's RETAINED lineage sire (1.4.17): unlike the onset
+        // sire above (which clears when the onset completes), this one
+        // survives the turning, so a citizen's sire line stays readable
+        // for the morph lineage check exactly as a player's does.
+        public String lineageSire;
+        // Citizen morph state (1.4.17): the same one-roll-ever
+        // discipline as players — citizens are patient zeros too.
+        public boolean morphRolled;
+        public boolean morphUnlocked;
+        public String morphSource;
+        // NPC mentorship: when this citizen may initiate again.
+        public long morphTeachReadyAt;
 
         public boolean isEmpty() {
-            return sire == null && (exposureTimes == null || exposureTimes.isEmpty());
+            return sire == null && lineageSire == null
+                    && (exposureTimes == null || exposureTimes.isEmpty())
+                    && !morphRolled && !morphUnlocked;
         }
     }
 
@@ -131,6 +174,38 @@ public class RaceStore {
             rec.lineageRitual = yaml.getBoolean("lineage-ritual", false);
             rec.lineageBestowed = yaml.getBoolean("lineage-bestowed", false);
         }
+        rec.morphRolled = yaml.getBoolean("morph-rolled", false);
+        rec.morphUnlocked = yaml.getBoolean("morph-unlocked", false);
+        rec.morphSource = yaml.getString("morph-source");
+        rec.morphUsed = yaml.getBoolean("morph-used", false);
+        if (yaml.contains("morph-beacons")) rec.morphBeacons = yaml.getBoolean("morph-beacons", false);
+        rec.morphBatRolled = yaml.getBoolean("morph-bat-rolled", false);
+        rec.morphLastForm = yaml.getString("morph-last-form");
+        rec.morphTeachReadyAt = yaml.getLong("morph-teach-ready-at", 0L);
+        rec.morphPetitionAt = yaml.getLong("morph-petition-at", 0L);
+        rec.morphDebtUntil = yaml.getLong("morph-debt-until", 0L);
+        org.bukkit.configuration.ConfigurationSection formsSec = yaml.getConfigurationSection("morph-forms");
+        if (formsSec != null) {
+            for (String key : formsSec.getKeys(false)) {
+                String src = formsSec.getString(key);
+                if (src != null) rec.morphForms.put(key, src);
+            }
+        }
+        org.bukkit.configuration.ConfigurationSection featsSec = yaml.getConfigurationSection("morph-feats");
+        if (featsSec != null) {
+            for (String key : featsSec.getKeys(false)) {
+                rec.morphFeats.put(key, featsSec.getLong(key, 0L));
+            }
+        }
+        // Migration (per-form design change): a legacy single unlock
+        // becomes a grant of the character's native form.
+        if (rec.morphForms.isEmpty() && rec.morphUnlocked) {
+            MorphForm nativeForm = MorphForm.forIdentity(Race.fromName(rec.race),
+                    Subrace.fromName(rec.subrace) == Subrace.VAMPIRE);
+            if (nativeForm != null) {
+                rec.morphForms.put(nativeForm.name(), rec.morphSource == null ? "MANIFESTATION" : rec.morphSource);
+            }
+        }
         return rec;
     }
 
@@ -162,6 +237,22 @@ public class RaceStore {
             if (rec.lineageRitual) yaml.set("lineage-ritual", true);
             if (rec.lineageBestowed) yaml.set("lineage-bestowed", true);
         }
+        if (rec.morphRolled) yaml.set("morph-rolled", true);
+        if (rec.morphUnlocked) yaml.set("morph-unlocked", true);
+        if (rec.morphSource != null) yaml.set("morph-source", rec.morphSource);
+        if (rec.morphUsed) yaml.set("morph-used", true);
+        if (rec.morphBeacons != null) yaml.set("morph-beacons", rec.morphBeacons);
+        if (rec.morphBatRolled) yaml.set("morph-bat-rolled", true);
+        if (rec.morphLastForm != null) yaml.set("morph-last-form", rec.morphLastForm);
+        if (rec.morphTeachReadyAt > 0) yaml.set("morph-teach-ready-at", rec.morphTeachReadyAt);
+        if (rec.morphPetitionAt > 0) yaml.set("morph-petition-at", rec.morphPetitionAt);
+        if (rec.morphDebtUntil > 0) yaml.set("morph-debt-until", rec.morphDebtUntil);
+        for (java.util.Map.Entry<String, String> e : rec.morphForms.entrySet()) {
+            yaml.set("morph-forms." + e.getKey(), e.getValue());
+        }
+        for (java.util.Map.Entry<String, Long> e : rec.morphFeats.entrySet()) {
+            if (e.getValue() != null && e.getValue() > 0) yaml.set("morph-feats." + e.getKey(), e.getValue());
+        }
         saveYaml(yaml, playerFile(uuid), playersDir);
     }
 
@@ -181,6 +272,11 @@ public class RaceStore {
         rec.sire = yaml.getString("sire");
         rec.started = yaml.getLong("started", 0L);
         rec.exposureTimes = new ArrayList<>(yaml.getLongList("exposure-times"));
+        rec.lineageSire = yaml.getString("lineage-sire");
+        rec.morphRolled = yaml.getBoolean("morph-rolled", false);
+        rec.morphUnlocked = yaml.getBoolean("morph-unlocked", false);
+        rec.morphSource = yaml.getString("morph-source");
+        rec.morphTeachReadyAt = yaml.getLong("morph-teach-ready-at", 0L);
         return rec;
     }
 
@@ -193,6 +289,11 @@ public class RaceStore {
         }
         if (rec.exposureTimes != null && !rec.exposureTimes.isEmpty())
             yaml.set("exposure-times", new ArrayList<>(rec.exposureTimes));
+        if (rec.lineageSire != null) yaml.set("lineage-sire", rec.lineageSire);
+        if (rec.morphRolled) yaml.set("morph-rolled", true);
+        if (rec.morphUnlocked) yaml.set("morph-unlocked", true);
+        if (rec.morphSource != null) yaml.set("morph-source", rec.morphSource);
+        if (rec.morphTeachReadyAt > 0) yaml.set("morph-teach-ready-at", rec.morphTeachReadyAt);
         saveYaml(yaml, citizenFile(cid), citizensDir);
     }
 

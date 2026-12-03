@@ -1,5 +1,6 @@
 package com.argutus.races;
 
+import com.argutus.races.hook.FaithHook;
 import com.argutus.races.hook.NpcsHook;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
@@ -93,6 +94,8 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
                 .append(Component.text(" - offer the turning (vampires; no target = the citizen you face)", NamedTextColor.GRAY)));
         sender.sendMessage(Component.text("/race ritual [confirm]", NamedTextColor.YELLOW)
                 .append(Component.text(" - the Rite of the First Night: turn YOURSELF (Door 4; night, unblessed, offerings)", NamedTextColor.GRAY)));
+        sender.sendMessage(Component.text("/morph", NamedTextColor.YELLOW)
+                .append(Component.text(" - your other shape has its OWN command: /morph [status|rite|consecrate|beacon|beacons on|off]", NamedTextColor.GRAY)));
         sender.sendMessage(Component.text("/race accept / /race decline", NamedTextColor.YELLOW)
                 .append(Component.text(" - answer a turning offer", NamedTextColor.GRAY)));
         sender.sendMessage(Component.text("/race cure", NamedTextColor.YELLOW)
@@ -106,6 +109,8 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
                     .append(Component.text(" - admin: lift a player's Vampire subrace directly", NamedTextColor.GRAY)));
             sender.sendMessage(Component.text("/race accident <player> [sire]", NamedTextColor.YELLOW)
                     .append(Component.text(" - admin: begin a Door 3 accidental onset on a player now", NamedTextColor.GRAY)));
+            sender.sendMessage(Component.text("/morph grant <player>", NamedTextColor.YELLOW)
+                    .append(Component.text(" - admin: grant a player the morph unlock outright", NamedTextColor.GRAY)));
             sender.sendMessage(Component.text("/race reload", NamedTextColor.YELLOW)
                     .append(Component.text(" - admin: reload config and player data", NamedTextColor.GRAY)));
         }
@@ -842,6 +847,493 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
                 + manager().displayNameOf(player.getUniqueId())
                 + ". Summon Thrall holds your signature slot; the sun is no longer yours; "
                 + "a faith rite at a church is the only cure.", NamedTextColor.DARK_RED));
+        return true;
+    }
+
+    // ------------------------------------------------- morph (1.4.17)
+
+    /**
+     * THE MORPH family (1.4.17, Tyler's rulings 2026-12-03): /morph —
+     * a STANDALONE command (Tyler's command-change ruling), executed
+     * by MorphCommand and delegated here. /morph toggles the shape;
+     * the rite at a church wakes it; a founder's
+     * consecration sets what their church teaches; beacons are lit by
+     * founders and seen per-player. Every decision routes through
+     * MorphLogic / RaceManager — this leg only parses and reports.
+     * There is NO listing of churches, traits, or holders anywhere in
+     * this family (discovery rule): the rite reads only the church the
+     * seeker is standing at.
+     */
+    public boolean handleMorphFamily(CommandSender sender, String[] args) {
+        // The admin grant is the one morph verb the console (RCON — the
+        // op surface) may run; everything else needs a body in the world.
+        if (args.length >= 1 && args[0].equalsIgnoreCase("grant")) {
+            return handleMorphGrant(sender, args);
+        }
+        if (!(sender instanceof Player player)) {
+            sender.sendMessage(Component.text("Only players can morph.", NamedTextColor.RED));
+            return true;
+        }
+        if (args.length < 1) {
+            plugin.getMorphManager().toggleMorph(player);
+            return true;
+        }
+        return switch (args[0].toLowerCase(Locale.ROOT)) {
+            case "status", "list" -> handleMorphStatus(player);
+            case "rite" -> handleMorphRite(player);
+            case "consecrate" -> handleMorphConsecrate(player, args);
+            case "beacon" -> handleMorphBeacon(player);
+            case "beacons" -> handleMorphBeacons(player, args);
+            case "teach" -> handleMorphTeach(player, args);
+            case "petition" -> handleMorphPetition(player);
+            case "wild" -> handleMorphSite(player, "wild-sites", "WILD", true);
+            case "pilgrimage" -> handleMorphSite(player, "pilgrimage", "PILGRIMAGE", false);
+            case "honor" -> handleMorphHonor(player, args);
+            case "grant" -> handleMorphGrant(sender, args);
+            default -> {
+                // /morph <form>: a form name is a shift into that form.
+                MorphForm named = MorphForm.fromName(args[0]);
+                if (named != null) {
+                    plugin.getMorphManager().toggleMorph(player, named);
+                    yield true;
+                }
+                player.sendMessage(Component.text(
+                        "Usage: /morph [status|list|rite|consecrate [form]|beacon|beacons on|off|teach <player>|petition|wild|pilgrimage|honor <player>|<form>]",
+                        NamedTextColor.YELLOW));
+                yield true;
+            }
+        };
+    }
+
+    private boolean handleMorphStatus(Player player) {
+        UUID uuid = player.getUniqueId();
+        player.sendMessage(Component.text("=== Your shapes ===", NamedTextColor.GOLD));
+        MorphForm base = manager().baseFormOf(uuid);
+        if (base == null && !manager().isVampire(uuid)) {
+            player.sendMessage(Component.text("You have no shape — you have no race yet.", NamedTextColor.GRAY));
+            return true;
+        }
+        // /morph list: the player's OWN earned forms — the one list
+        // the discovery rules allow, because it is a list of oneself.
+        java.util.Set<MorphForm> held = manager().formsHeld(uuid);
+        MorphForm worn = plugin.getMorphManager().activeForm(uuid);
+        for (MorphForm form : MorphForm.values()) {
+            boolean nativeForm = form == base || (form == MorphForm.BAT && manager().isVampire(uuid));
+            if (held.contains(form)) {
+                String source = String.valueOf(manager().morphSourceOf(uuid, form));
+                String flavor = switch (source) {
+                    case "MANIFESTATION" -> "born in your blood";
+                    case "RITE" -> "earned at a church's rite";
+                    case "GRANT" -> "granted outright — the founder's privilege";
+                    case "ADMIN" -> "granted by an admin's hand";
+                    case "MENTOR" -> "taught by a mentor's hand";
+                    case "MENTOR_NPC" -> "taught by a citizen mentor";
+                    case "WILD" -> "woken at a wild sacred place";
+                    case "PILGRIMAGE" -> "earned by pilgrimage";
+                    case "FEAT" -> "earned by living its nature";
+                    case "TOURNAMENT" -> "a champion's boon";
+                    case "HONOR" -> "bestowed as a faction honor";
+                    case "RELIC" -> "woken from a relic";
+                    case "DEEP_DRINK" -> "taken by the Deep Drink";
+                    default -> "yours";
+                };
+                player.sendMessage(Component.text(form.displayName() + " — " + flavor
+                        + (form == worn ? " (worn now)" : "")
+                        + (nativeForm ? " (native)" : ""), NamedTextColor.GREEN));
+            } else if (nativeForm) {
+                player.sendMessage(Component.text(form.displayName()
+                        + " — native to your blood, but it has not woken.", NamedTextColor.GRAY));
+            }
+        }
+        if (manager().isVampire(uuid) && !held.contains(MorphForm.BAT)
+                && manager().formAccessible(uuid, MorphForm.BAT)) {
+            player.sendMessage(Component.text("Bat — your sire's blood carries it; it answers through them.",
+                    NamedTextColor.DARK_RED));
+        }
+        if (held.isEmpty() && !manager().formAccessible(uuid, MorphForm.BAT)) {
+            player.sendMessage(Component.text("No shape has woken in you yet. They are born in the blood, "
+                    + "or bestowed — by rite, relic, teacher, feat, and pilgrimage.", NamedTextColor.GRAY));
+        }
+        player.sendMessage(Component.text("Church beacons: "
+                + (manager().beaconToggleOn(uuid) ? "shown to you" : "hidden from you")
+                + " (/morph beacons on|off)", NamedTextColor.GRAY));
+        return true;
+    }
+
+    /** The temple the player stands at (Faith's nearest, inside the rite radius), or null. */
+    private FaithHook.TempleInfo templeNear(Player player) {
+        FaithHook.TempleInfo temple = plugin.getFaithHook().nearestTemple(player.getLocation());
+        if (temple == null) return null;
+        org.bukkit.Location loc = MorphManager.parseLocRef(temple.locRef());
+        if (loc != null) {
+            double radius = plugin.getConfig().getDouble("morph.rite.radius", 12.0);
+            if (loc.getWorld() != player.getWorld()
+                    || loc.distanceSquared(player.getLocation()) > radius * radius) {
+                return null;
+            }
+        }
+        return temple;
+    }
+
+    private static UUID parseUuid(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        try {
+            return UUID.fromString(raw.trim());
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /** The morph rite's offering table (config morph.rite.offerings; modest cited defaults). */
+    public Map<String, Integer> morphRequiredOfferings() {
+        Map<String, Integer> required = new LinkedHashMap<>();
+        ConfigurationSection sec = plugin.getConfig().getConfigurationSection("morph.rite.offerings");
+        if (sec != null) {
+            for (String key : sec.getKeys(false)) {
+                int n = sec.getInt(key, 0);
+                if (n > 0) required.put(key.trim().toUpperCase(Locale.ROOT), n);
+            }
+        }
+        if (required.isEmpty()) {
+            required.put("HONEYCOMB", 2);
+            required.put("GLOW_BERRIES", 8);
+        }
+        return required;
+    }
+
+    private boolean handleMorphRite(Player player) {
+        UUID uuid = player.getUniqueId();
+        FaithHook.TempleInfo temple = templeNear(player);
+        String religionId = temple == null ? null : temple.religionId();
+        MorphForm trait = religionId == null ? null : manager().churchStore().traitOf(religionId);
+        FaithHook.ReligionInfo info = religionId == null ? null
+                : plugin.getFaithHook().religionInfo(religionId);
+        UUID founder = info == null ? null : parseUuid(info.founderId());
+        // THE FOUNDER GATE: a church teaches only while its founder may
+        // teach — player founders always; NPC-citizen founders only in
+        // NPC factions (Tyler's narrowing). An unverifiable founder
+        // teaches nothing.
+        boolean teachPermitted = founder != null && manager().founderMayTeach(founder);
+        // Channel 4: a vampire church (founder-stamped) whose founder
+        // HOLDS the bat bestows the bat on vampires at its rite,
+        // designated trait or no. The founder may be an NPC citizen —
+        // the reads are founder-agnostic, the gate above still binds.
+        boolean vampireBestows = religionId != null && manager().isVampire(uuid) && teachPermitted
+                && info.founderVampire() && manager().hasFormStored(founder, MorphForm.BAT);
+        // A gated church reads as teaching nothing at all.
+        MorphForm visibleTrait = teachPermitted ? trait : null;
+        Map<String, Integer> required = morphRequiredOfferings();
+        boolean offerings = SubraceLogic.offeringsPresent(ritualCarried(player), required);
+        MorphLogic.RiteDecision decision = MorphLogic.riteDecision(temple != null,
+                visibleTrait != null,
+                visibleTrait != null && manager().hasFormStored(uuid, visibleTrait),
+                vampireBestows, manager().hasFormStored(uuid, MorphForm.BAT), offerings);
+        switch (decision) {
+            case ALREADY_UNLOCKED -> player.sendMessage(Component.text(
+                    "That shape is already yours.", NamedTextColor.GRAY));
+            case NO_CHURCH -> player.sendMessage(Component.text(
+                    "No church is near. The rite is performed standing at a temple.", NamedTextColor.RED));
+            case TRAIT_MISMATCH -> player.sendMessage(Component.text(
+                    "This church teaches no shape you can take. Its founder has set no trait here, "
+                            + "or its teaching is not for you.", NamedTextColor.RED));
+            case MISSING_OFFERINGS -> {
+                player.sendMessage(Component.text("The rite asks an offering. Still needed:",
+                        NamedTextColor.RED));
+                for (var e : SubraceLogic.offeringsMissing(ritualCarried(player), required).entrySet()) {
+                    player.sendMessage(Component.text("  " + e.getKey() + " x" + e.getValue(),
+                            NamedTextColor.GRAY));
+                }
+            }
+            case GRANT, VAMPIRE_BESTOWS -> {
+                MorphForm granted = decision == MorphLogic.RiteDecision.GRANT
+                        ? visibleTrait : MorphForm.BAT;
+                for (var e : required.entrySet()) {
+                    Material mat = Material.matchMaterial(e.getKey());
+                    if (mat != null) player.getInventory().removeItem(new ItemStack(mat, e.getValue()));
+                }
+                if (!manager().grantForm(uuid, granted, "RITE")) {
+                    // Unreachable in practice (eligibility was just decided) —
+                    // a rite that did not take never keeps the offering.
+                    for (var e : required.entrySet()) {
+                        Material mat = Material.matchMaterial(e.getKey());
+                        if (mat != null) player.getInventory().addItem(new ItemStack(mat, e.getValue()));
+                    }
+                    player.sendMessage(Component.text("The rite falters — the offering is returned.",
+                            NamedTextColor.RED));
+                    return true;
+                }
+                World world = player.getWorld();
+                world.spawnParticle(Particle.PORTAL, player.getLocation().add(0, 1, 0), 40, 0.5, 1.0, 0.5, 0.3);
+                player.showTitle(Title.title(
+                        Component.text("THE SHAPE WAKES", NamedTextColor.GOLD),
+                        Component.text("You are more than you were.", NamedTextColor.GRAY)));
+                player.sendMessage(Component.text("The rite is done. The shape of the "
+                        + granted.displayName() + " is yours now — /morph "
+                        + granted.name().toLowerCase(java.util.Locale.ROOT) + " to take it.",
+                        NamedTextColor.GOLD));
+                plugin.getAnnalsHook().record("MORPH_RITE",
+                        player.getName() + " woke the shape of the " + granted.displayName()
+                                + " at a church rite (church: " + religionId + ").");
+            }
+        }
+        return true;
+    }
+
+    private boolean handleMorphConsecrate(Player player, String[] args) {
+        UUID uuid = player.getUniqueId();
+        FaithHook.TempleInfo temple = templeNear(player);
+        if (temple == null) {
+            player.sendMessage(Component.text(
+                    "Stand at your church's temple to set its trait.", NamedTextColor.RED));
+            return true;
+        }
+        // Per-form: the founder designates ONE of the forms they HOLD
+        // (named, or their native form by default; a vampire founder
+        // naming none defaults to the bat when they hold it).
+        MorphForm form = args.length >= 2 ? MorphForm.fromName(args[1]) : null;
+        if (form == null) {
+            java.util.Set<MorphForm> held = manager().formsHeld(uuid);
+            MorphForm base = manager().baseFormOf(uuid);
+            if (base != null && held.contains(base)) form = base;
+            else if (held.contains(MorphForm.BAT)) form = MorphForm.BAT;
+            else if (held.size() == 1) form = held.iterator().next();
+        }
+        // The one gated designation path (RaceManager.designateChurchTrait)
+        // — the same seam the NPCs plugin will drive for citizen founders.
+        switch (manager().designateChurchTrait(temple.religionId(), uuid, form)) {
+            case NOT_FOUNDER -> player.sendMessage(Component.text(
+                    "Only this church's founder may set its trait.", NamedTextColor.RED));
+            case NO_FORM -> player.sendMessage(Component.text(
+                    "You have no shape to teach — you have no race yet.", NamedTextColor.RED));
+            case NOT_UNLOCKED -> player.sendMessage(Component.text(
+                    "A church teaches only what its founder HOLDS. That shape is not among yours — "
+                            + "name one you hold: /morph consecrate <form>.",
+                    NamedTextColor.RED));
+            case FOUNDER_GATED -> player.sendMessage(Component.text(
+                    "This church may not carry a trait.", NamedTextColor.RED));
+            case OK -> {
+                player.sendMessage(Component.text("This church now carries the shape of the "
+                        + form.displayName() + ". Those of that shape may wake it here.",
+                        NamedTextColor.GOLD));
+                plugin.getAnnalsHook().record("MORPH_TRAIT",
+                        player.getName() + " set their church's morph trait to " + form.displayName()
+                                + " (church: " + temple.religionId() + ").");
+            }
+        }
+        return true;
+    }
+
+    private boolean handleMorphBeacon(Player player) {
+        UUID uuid = player.getUniqueId();
+        FaithHook.TempleInfo temple = templeNear(player);
+        if (temple == null) {
+            player.sendMessage(Component.text(
+                    "Stand at your church's temple to tend its beacon.", NamedTextColor.RED));
+            return true;
+        }
+        FaithHook.ReligionInfo info = plugin.getFaithHook().religionInfo(temple.religionId());
+        UUID founder = info == null ? null : parseUuid(info.founderId());
+        if (founder == null || !founder.equals(uuid)) {
+            player.sendMessage(Component.text(
+                    "Only this church's founder may tend its beacon.", NamedTextColor.RED));
+            return true;
+        }
+        boolean now = !manager().churchStore().beaconOn(temple.religionId());
+        manager().churchStore().setBeacon(temple.religionId(), uuid, now);
+        player.sendMessage(Component.text(now
+                ? "The beacon is lit. Travelers who keep their beacon-sight on will see its light."
+                : "The beacon is doused.", NamedTextColor.GOLD));
+        return true;
+    }
+
+    private boolean handleMorphBeacons(Player player, String[] args) {
+        UUID uuid = player.getUniqueId();
+        if (args.length >= 2 && (args[1].equalsIgnoreCase("on") || args[1].equalsIgnoreCase("off"))) {
+            boolean on = args[1].equalsIgnoreCase("on");
+            manager().setBeaconToggle(uuid, on);
+            player.sendMessage(Component.text("Church beacons are now "
+                    + (on ? "SHOWN to you." : "HIDDEN from you."), NamedTextColor.GOLD));
+            return true;
+        }
+        player.sendMessage(Component.text("Church beacons: "
+                + (manager().beaconToggleOn(uuid) ? "shown" : "hidden")
+                + ". Usage: /morph beacons <on|off>", NamedTextColor.YELLOW));
+        return true;
+    }
+
+    private boolean handleMorphGrant(CommandSender sender, String[] args) {
+        if (!sender.hasPermission("argutusraces.admin")) {
+            sender.sendMessage(Component.text("Granting the morph unlock needs the "
+                    + "argutusraces.admin permission.", NamedTextColor.RED));
+            return true;
+        }
+        if (args.length < 2) {
+            sender.sendMessage(Component.text("Usage: /morph grant <player>", NamedTextColor.YELLOW));
+            return true;
+        }
+        Player target = Bukkit.getPlayerExact(args[1]);
+        if (target == null) {
+            sender.sendMessage(Component.text("Player not found: " + args[1], NamedTextColor.RED));
+            return true;
+        }
+        // /morph grant <player> [form]: a named form is THE tournament
+        // boon's shape; unnamed grants the character's default form.
+        MorphForm grantForm = args.length >= 3 ? MorphForm.fromName(args[2]) : null;
+        boolean granted = grantForm != null
+                ? manager().grantForm(target.getUniqueId(), grantForm, "ADMIN")
+                : manager().grantMorphUnlock(target.getUniqueId(), "ADMIN");
+        if (granted) {
+            sender.sendMessage(Component.text("Granted the morph unlock to " + target.getName() + ".",
+                    NamedTextColor.GOLD));
+            target.sendMessage(Component.text("The shape wakes in you, by an admin's hand. "
+                    + "(/morph)", NamedTextColor.GOLD));
+        } else {
+            sender.sendMessage(Component.text(target.getName() + " already holds that shape.",
+                    NamedTextColor.GRAY));
+        }
+        return true;
+    }
+
+    /** MENTORSHIP: a holder initiates another player — the cost (a long cooldown) lands on the TEACHER. */
+    private boolean handleMorphTeach(Player player, String[] args) {
+        if (args.length < 2) {
+            player.sendMessage(Component.text("Usage: /morph teach <player>", NamedTextColor.YELLOW));
+            return true;
+        }
+        Player target = Bukkit.getPlayerExact(args[1]);
+        if (target == null) {
+            player.sendMessage(Component.text("Player not found: " + args[1], NamedTextColor.RED));
+            return true;
+        }
+        switch (manager().teachDecisionFor(player.getUniqueId(), target.getUniqueId())) {
+            case DISABLED -> player.sendMessage(Component.text(
+                    "Mentorship is not practiced here.", NamedTextColor.GRAY));
+            case SELF -> player.sendMessage(Component.text(
+                    "You cannot teach yourself what you already are.", NamedTextColor.GRAY));
+            case TEACHER_LACKS_FORM -> player.sendMessage(Component.text(
+                    "You hold no shape to teach. A mentor gives only what is theirs.", NamedTextColor.RED));
+            case TARGET_HAS_FORM -> player.sendMessage(Component.text(
+                    target.getName() + " already holds that shape.", NamedTextColor.GRAY));
+            case ON_COOLDOWN -> player.sendMessage(Component.text(
+                    "Teaching takes something out of the teacher. Your strength for it has not returned yet.",
+                    NamedTextColor.RED));
+            case OK -> {
+                MorphForm form = manager().applyTeach(player.getUniqueId(), target.getUniqueId());
+                player.sendMessage(Component.text("You initiate " + target.getName()
+                        + " into the shape of the " + form.displayName()
+                        + ". The teaching spends you — it will be some days before you can teach again.",
+                        NamedTextColor.GOLD));
+                target.sendMessage(Component.text(player.getName() + " has initiated you: the shape of the "
+                        + form.displayName() + " is yours now. (/morph "
+                        + form.name().toLowerCase(java.util.Locale.ROOT) + ")", NamedTextColor.GOLD));
+                plugin.getAnnalsHook().record("MORPH_MENTOR",
+                        player.getName() + " taught " + target.getName()
+                                + " the shape of the " + form.displayName() + ".");
+            }
+        }
+        return true;
+    }
+
+    /** NPC MENTORS: record a standing petition — a citizen carrier who chooses to initiate reads it (NPCs-side). */
+    private boolean handleMorphPetition(Player player) {
+        if (!plugin.getConfig().getBoolean("morph.avenues.npc-mentors.enabled", true)) {
+            player.sendMessage(Component.text("No citizen mentors are known here.", NamedTextColor.GRAY));
+            return true;
+        }
+        manager().openPetition(player.getUniqueId());
+        player.sendMessage(Component.text("Your petition is spoken. If a citizen who carries a shape "
+                + "chooses to initiate you, the shape will come — citizens decide for themselves, "
+                + "in their own time.", NamedTextColor.GRAY));
+        return true;
+    }
+
+    /**
+     * WILD SITES + PILGRIMAGE: the site mechanism. Standing at a
+     * config-defined sacred place for a form performs its ritual —
+     * wild sites ask an offering (the church rite's table); the
+     * pilgrimage asks only the journey (its offering is config-off
+     * by default). Coordinates are server-ops config, never code.
+     */
+    private boolean handleMorphSite(Player player, String root, String source, boolean offeringRequired) {
+        UUID uuid = player.getUniqueId();
+        if (!plugin.getConfig().getBoolean("morph.avenues." + root + ".enabled", true)) {
+            player.sendMessage(Component.text("That road is closed.", NamedTextColor.GRAY));
+            return true;
+        }
+        org.bukkit.Location loc = player.getLocation();
+        MorphForm form = AvenueLogic.siteAt(manager().avenueSites(root),
+                loc.getWorld() == null ? "" : loc.getWorld().getName(), loc.getX(), loc.getY(), loc.getZ());
+        if (form == null) {
+            player.sendMessage(Component.text("No sacred place is here. These places are where the world "
+                    + "remembers a shape — you will know one when you stand in it.", NamedTextColor.GRAY));
+            return true;
+        }
+        if (manager().hasFormStored(uuid, form)) {
+            player.sendMessage(Component.text("The shape of the " + form.displayName()
+                    + " is already yours.", NamedTextColor.GRAY));
+            return true;
+        }
+        boolean needsOffering = offeringRequired
+                || plugin.getConfig().getBoolean("morph.avenues.pilgrimage.require-offering", false);
+        Map<String, Integer> required = needsOffering ? morphRequiredOfferings() : Map.of();
+        if (!SubraceLogic.offeringsPresent(ritualCarried(player), required)) {
+            player.sendMessage(Component.text("The place asks an offering. Still needed:",
+                    NamedTextColor.RED));
+            for (var e : SubraceLogic.offeringsMissing(ritualCarried(player), required).entrySet()) {
+                player.sendMessage(Component.text("  " + e.getKey() + " x" + e.getValue(), NamedTextColor.GRAY));
+            }
+            return true;
+        }
+        for (var e : required.entrySet()) {
+            Material mat = Material.matchMaterial(e.getKey());
+            if (mat != null) player.getInventory().removeItem(new ItemStack(mat, e.getValue()));
+        }
+        manager().grantForm(uuid, form, source);
+        player.showTitle(Title.title(
+                Component.text("THE PLACE REMEMBERS", NamedTextColor.GOLD),
+                Component.text("And now, so do you.", NamedTextColor.GRAY)));
+        player.sendMessage(Component.text("The shape of the " + form.displayName()
+                + " is yours now. (/morph " + form.name().toLowerCase(java.util.Locale.ROOT) + ")",
+                NamedTextColor.GOLD));
+        plugin.getAnnalsHook().record("MORPH_" + source,
+                player.getName() + " woke the shape of the " + form.displayName()
+                        + " at a " + root.replace('-', ' ') + ".");
+        return true;
+    }
+
+    /** FACTION HONOR: a faction leader bestows a form they hold on a member of their own faction. */
+    private boolean handleMorphHonor(Player player, String[] args) {
+        if (args.length < 2) {
+            player.sendMessage(Component.text("Usage: /morph honor <player>", NamedTextColor.YELLOW));
+            return true;
+        }
+        Player target = Bukkit.getPlayerExact(args[1]);
+        if (target == null) {
+            player.sendMessage(Component.text("Player not found: " + args[1], NamedTextColor.RED));
+            return true;
+        }
+        switch (manager().honorDecisionFor(player.getUniqueId(), target.getUniqueId())) {
+            case DISABLED -> player.sendMessage(Component.text(
+                    "Faction honors are not given here.", NamedTextColor.GRAY));
+            case NOT_LEADER -> player.sendMessage(Component.text(
+                    "Only the leader of " + target.getName() + "'s faction may honor them so.",
+                    NamedTextColor.RED));
+            case LEADER_LACKS_FORM -> player.sendMessage(Component.text(
+                    "You hold no shape to bestow. An honor must be something of yours.", NamedTextColor.RED));
+            case TARGET_HAS_FORM -> player.sendMessage(Component.text(
+                    target.getName() + " already holds that shape.", NamedTextColor.GRAY));
+            case OK -> {
+                MorphForm form = manager().applyHonor(player.getUniqueId(), target.getUniqueId());
+                player.sendMessage(Component.text("You bestow the shape of the " + form.displayName()
+                        + " on " + target.getName() + ", as an honor of your faction.", NamedTextColor.GOLD));
+                target.sendMessage(Component.text("Your faction's leader honors you: the shape of the "
+                        + form.displayName() + " is yours now. (/morph "
+                        + form.name().toLowerCase(java.util.Locale.ROOT) + ")", NamedTextColor.GOLD));
+                plugin.getAnnalsHook().record("MORPH_HONOR",
+                        player.getName() + " bestowed the shape of the " + form.displayName()
+                                + " on " + target.getName() + " as a faction honor.");
+            }
+        }
         return true;
     }
 
