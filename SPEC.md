@@ -981,3 +981,15 @@ silently designed around.
 - SPEC: the "THE VAMPIRE CHURCH — see FAITH-SPEC §F14" cross-reference subsection in the vampire-overlay chapter (above).
 
 **Tests:** `BestowalTest` 11 (new): the seam decision table (each refusal input independently, the brief's refusal order, the all-clear grant), BESTOWAL in the door list, marker selection (only BESTOWAL writes it), the lineage entry a BESTOWAL grant records (sire + marker, no self-sire), and the cure/restore-untouched pin. `StatusParityTest` 4 (was 3): + the BESTOWED status-line rendering. `RaceStoreTest`'s full-record round trip now carries `lineageBestowed`. `SeamReadsTest` 7 (seam completion): Faith's exact reflective lookups replicated as pins (`hasRace(UUID)` → boolean, `lineageTurningMillis(UUID)` → long, the shipped Player overload untouched), plus the turning read's sentinel truth table (turned record → its recorded instant; cured record keeps its instant; absent or undated entry → 0). Suite: 105/105 both variants (was 86/86 before the package, 98/98 at the package build).
+
+## PER-RACE HEIGHTS — native SCALE attribute (1.4.16, Tyler's ruling 2026-12-03)
+
+**The ruling (Tyler, verbatim):** Halfling 0.75, Dwarf 0.85, Human 1.0, Vampire 1.0, Merfolk 1.0, Tiefling 1.0, Elf 1.05, Orc 1.1, Demon 1.1, Treant 1.1. Aarakocra was not in the ruling and stays 1.0. Tyler's own race (Vampire) is 1.0 — his view does not change; the visible proof is a halfling/dwarf/orc body.
+
+**What changed:**
+- `RaceManager.applyAttributes` (both variants) now writes the player's SCALE attribute BASE value on every call (join, respawn, race set/change — it self-heals on login): the race's value from the new config `heights:` section, falling back to the approved table. Base value, never a modifier — nothing stacks, and a player with no race resolves to exactly 1.0 (the race-removal reset).
+- `RaceScale` (new, pure — SpeedCap's pattern): the approved table as `defaultScale`, and `resolve(race, configured)` — a valid config value wins; missing (NaN), zero, or negative config falls back to the table; null race is always 1.0. Vampirism is a subrace overlay and never resizes the host; the VAMPIRE row covers legacy base-VAMPIRE records only.
+- Config: a `heights:` section keyed by race with the approved defaults — tuning needs no rebuild. A value of 1.0 or a deleted line is vanilla size.
+- **Scope discipline:** ONLY the scale attribute is written. Vanilla derives hitbox dimensions, eye height and the nameplate offset from scale itself; step height, gravity and block/entity interaction ranges are separate attributes and are deliberately untouched (a 1.1 orc is 1.98 blocks tall and still fits a standard doorway).
+
+**Tests:** `RaceScaleTest` 6 (new): the approved table verbatim, the unruled race at 1.0, the no-race reset, missing/invalid config fallback, valid config overrides. The Bukkit base-value write itself cannot run headless — same as every other `applyAttributes` write, it is decided by the pinned pure mapping.

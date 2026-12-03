@@ -22,6 +22,25 @@ attributes:
   movement-speed-cap: 0.10
   halfling-luck: 1.0
 
+# Per-race character HEIGHT (1.4.16, Tyler's ruling 2026-12-03): the
+# native SCALE attribute base value per race, applied on join / race
+# change by RaceManager.applyAttributes. Vanilla derives hitbox, eye
+# height and nameplate offset from scale; step height, gravity and
+# interaction ranges are separate attributes and stay untouched.
+# A value of 1.0 (or a deleted line) is vanilla size. Aarakocra was
+# not in the ruling and has no line - it stays 1.0.
+heights:
+  halfling: 0.75
+  dwarf: 0.85
+  human: 1.0
+  vampire: 1.0
+  merfolk: 1.0
+  tiefling: 1.0
+  elf: 1.05
+  orc: 1.1
+  demon: 1.1
+  treant: 1.1
+
 xp:
   human-multiplier: 1.25
   orc-multiplier: 0.75

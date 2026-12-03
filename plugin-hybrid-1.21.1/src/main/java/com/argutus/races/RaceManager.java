@@ -1205,6 +1205,22 @@ public class RaceManager {
             }
         }
 
+        // HEIGHT (1.4.16, Tyler's ruling 2026-12-03): per-race character
+        // scale, written as the SCALE attribute's BASE value — never a
+        // modifier, so nothing stacks, and a player with no race resolves
+        // to exactly 1.0 (the race-removal reset). Vanilla derives the
+        // hitbox, eye height and nameplate offset from scale itself; step
+        // height, gravity and interaction ranges are SEPARATE attributes
+        // and are deliberately not written here. The mapping and the
+        // config fallback live in RaceScale (unit-tested headless).
+        AttributeInstance scaleAttr = player.getAttribute(Attribute.GENERIC_SCALE);
+        if (scaleAttr != null) {
+            double configured = race == null ? Double.NaN
+                    : plugin.getConfig().getDouble(
+                            "heights." + race.name().toLowerCase(Locale.ROOT), Double.NaN);
+            scaleAttr.setBaseValue(RaceScale.resolve(race, configured));
+        }
+
         AttributeInstance maxHealth = player.getAttribute(Attribute.GENERIC_MAX_HEALTH);
         if (maxHealth != null && player.getHealth() > maxHealth.getValue()) {
             player.setHealth(maxHealth.getValue());
