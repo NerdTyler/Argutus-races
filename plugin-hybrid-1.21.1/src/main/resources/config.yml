@@ -254,3 +254,28 @@ subrace:
 blood-demon:
   ward-minutes: 5
   ward-warn-seconds: 30
+
+# ---------------------------------------------------------------
+# SLEEP RULES (1.4.18, Tyler's rulings 2026-12-03): the peoples of
+# the dark may rest in the Nether, and vampires sleep by day.
+# ---------------------------------------------------------------
+sleep:
+  # Master switch for the Nether-bed rule. Off = vanilla everywhere
+  # (beds explode in the Nether for everyone, as they always have).
+  nether-beds: true
+  # Base races whose beds WORK in the Nether — no explosion; they
+  # rest there and it sets their respawn point in the Nether.
+  # Vampires qualify through the subrace and are not listed here.
+  # An empty list = no base race qualifies. Names are race ids,
+  # case-insensitive; unknown names are ignored.
+  nether-sleep-races: [DEMON, TIEFLING]
+  # The vampire window: a vampire may sleep ONLY while the overworld
+  # sun is up (the gate reads the OVERWORLD clock in every dimension,
+  # the Nether included), and a completed day-sleep advances the
+  # overworld to dusk (below). Off = the pre-1.4.18 law restored:
+  # vampires do not sleep at all.
+  vampire-day-sleep: true
+  # Time of day (ticks) a completed vampire day-sleep advances the
+  # overworld to — nightfall, the vampire's waking hour. 13000 is
+  # the same bound the vampire night package reads.
+  dusk-time: 13000
