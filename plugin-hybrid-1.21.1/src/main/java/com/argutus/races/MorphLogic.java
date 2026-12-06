@@ -318,4 +318,17 @@ public final class MorphLogic {
     public static boolean readsHostile(MorphForm form) {
         return form != null && form.hostile();
     }
+
+    /**
+     * The bat proxy's wake state (1.4.19): a bat hangs upside down
+     * while its resting flag is set, and vanilla flips that flag only
+     * through the bat's own AI — which the proxy does not have (it is
+     * glued to the player, AI off). So the hands sync the flag from
+     * the player's ground contact: airborne (flying, falling, leaping)
+     * the shape must read AWAKE, or it hangs in mid-air; standing on
+     * the ground it may rest, exactly as it spawned.
+     */
+    public static boolean batAwake(boolean playerOnGround) {
+        return !playerOnGround;
+    }
 }

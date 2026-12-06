@@ -353,6 +353,17 @@ class MorphLogicTest {
     }
 
     @Test
+    void batProxyIsAwakeWheneverItsPlayerIsAirborne() {
+        // Airborne — flying, falling, leaping: the shape reads AWAKE,
+        // never the roosting hang (1.4.19 regression: a bat proxy's
+        // resting flag was never synced, so it hung upside down in
+        // mid-flight).
+        assertTrue(MorphLogic.batAwake(false));
+        // Standing on the ground: the shape may rest, as it spawned.
+        assertFalse(MorphLogic.batAwake(true));
+    }
+
+    @Test
     void hostileReadIsTheGuardRead() {
         assertTrue(MorphLogic.readsHostile(MorphForm.BLAZE));
         assertTrue(MorphLogic.readsHostile(MorphForm.HOGLIN));

@@ -11,6 +11,7 @@ import org.bukkit.World;
 import org.bukkit.attribute.Attribute;
 import org.bukkit.attribute.AttributeInstance;
 import org.bukkit.attribute.AttributeModifier;
+import org.bukkit.entity.Bat;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.LivingEntity;
@@ -273,6 +274,13 @@ public class MorphManager implements Listener, Runnable {
             living.setCollidable(false);
             living.setRemoveWhenFarAway(false);
         }
+        // A bat spawns roosting (resting flag set) and, its AI being
+        // off, would hang upside down forever — mid-flight included
+        // (1.4.19). Start it in the player's own state; the tick
+        // keeps it synced from there.
+        if (entity instanceof Bat bat) {
+            bat.setAwake(MorphLogic.batAwake(player.isOnGround()));
+        }
         return entity;
     }
 
@@ -398,6 +406,13 @@ public class MorphManager implements Listener, Runnable {
                 if (a.proxy != null) proxyOwners.put(a.proxy.getUniqueId(), uuid);
             }
             if (a.proxy != null) a.proxy.teleport(player.getLocation());
+            // The bat's pose is a flag, not a physics result: sync it
+            // from the player's ground contact every tick, or a flying
+            // bat keeps its roosting hang (1.4.19).
+            if (a.proxy instanceof Bat bat) {
+                boolean awake = MorphLogic.batAwake(player.isOnGround());
+                if (bat.isAwake() != awake) bat.setAwake(awake);
+            }
             if (slow) slowTick(player, a);
         }
         if (slow) {
