@@ -2,6 +2,8 @@ package com.argutus.races;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -370,5 +372,84 @@ class MorphLogicTest {
         assertFalse(MorphLogic.readsHostile(MorphForm.IRON_GOLEM));
         assertFalse(MorphLogic.readsHostile(MorphForm.BAT));
         assertFalse(MorphLogic.readsHostile(null));
+    }
+
+    // ------------------------------------------------------- the hidden body
+
+    @Test
+    void hidePairsCoverEveryWitnessButNeverTheSelf() {
+        UUID bat = UUID.randomUUID();
+        UUID witness = UUID.randomUUID();
+        UUID bystander = UUID.randomUUID();
+        Set<MorphLogic.HidePair> pairs = MorphLogic.hidePairs(
+                List.of(bat, witness, bystander), Set.of(bat));
+        // The bat is hidden from both witnesses — and from nobody else:
+        // no self-pair, and no pairs among the unmorphed.
+        assertEquals(Set.of(new MorphLogic.HidePair(witness, bat),
+                new MorphLogic.HidePair(bystander, bat)), pairs);
+    }
+
+    @Test
+    void hidePairsDoNotCareWhoArrivedFirst() {
+        // The 1.4.20 regression shape: the hide must be a function of
+        // the two live sets alone, so morph-before-join and
+        // join-before-morph — and world change, respawn, relog, which
+        // only shuffle HOW the sets were reached — all demand exactly
+        // the same hides.
+        UUID a = UUID.randomUUID();
+        UUID b = UUID.randomUUID();
+        UUID c = UUID.randomUUID();
+        Set<MorphLogic.HidePair> expected = Set.of(
+                new MorphLogic.HidePair(b, a), new MorphLogic.HidePair(c, a),
+                new MorphLogic.HidePair(a, c), new MorphLogic.HidePair(b, c));
+        assertEquals(expected, MorphLogic.hidePairs(List.of(a, b, c), Set.of(a, c)));
+        assertEquals(expected, MorphLogic.hidePairs(List.of(c, b, a), Set.of(c, a)));
+    }
+
+    @Test
+    void hidePairsTolerateEmptyAndNullSets() {
+        UUID a = UUID.randomUUID();
+        assertTrue(MorphLogic.hidePairs(List.of(), Set.of(a)).isEmpty());
+        assertTrue(MorphLogic.hidePairs(List.of(a), Set.of()).isEmpty());
+        assertTrue(MorphLogic.hidePairs(null, Set.of(a)).isEmpty());
+        assertTrue(MorphLogic.hidePairs(List.of(a), null).isEmpty());
+        // A lone morphed player hides from no one.
+        assertTrue(MorphLogic.hidePairs(List.of(a), Set.of(a)).isEmpty());
+    }
+
+    @Test
+    void invisibilitySkinRefreshesWhenAbsentOrNearlySpent() {
+        // Absent: refresh, whatever the (meaningless) remainder says.
+        assertTrue(MorphLogic.invisibilityNeedsRefresh(false, 0L));
+        assertTrue(MorphLogic.invisibilityNeedsRefresh(false, 20L * 60 * 60));
+        // Present but inside the last half minute: refresh.
+        assertTrue(MorphLogic.invisibilityNeedsRefresh(true, 20L * 30 - 1));
+        // Present with time in hand: leave it alone.
+        assertFalse(MorphLogic.invisibilityNeedsRefresh(true, 20L * 30));
+        assertFalse(MorphLogic.invisibilityNeedsRefresh(true, 20L * 60 * 60));
+    }
+
+    // ------------------------------------------------- proxy damage routing
+
+    @Test
+    void proxyPositioningArtifactsNeverRoute() {
+        // The glue's own artifacts (Tyler, 2026-12-06: damage "whenever
+        // i get too close to a block"): the proxy did not choose its
+        // position, so these never bleed the pool.
+        assertFalse(MorphLogic.proxyDamageRoutes("SUFFOCATION"));
+        assertFalse(MorphLogic.proxyDamageRoutes("CONTACT"));
+    }
+
+    @Test
+    void proxyGenuineHitsAlwaysRoute() {
+        // The world hitting the animal routes, exactly as the combat
+        // ruling prescribes — attacks and projectiles above all, and
+        // fire by Tyler's explicit word.
+        for (String cause : List.of("ENTITY_ATTACK", "ENTITY_SWEEP_ATTACK", "PROJECTILE",
+                "FIRE", "FIRE_TICK", "LAVA", "CAMPFIRE", "HOT_FLOOR",
+                "FALL", "DROWNING", "MAGIC", "POISON", "WITHER", "LIGHTNING",
+                "FALLING_BLOCK", "THORNS", "FREEZE", "CUSTOM")) {
+            assertTrue(MorphLogic.proxyDamageRoutes(cause), cause + " must route");
+        }
     }
 }

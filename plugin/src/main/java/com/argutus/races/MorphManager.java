@@ -30,10 +30,12 @@ import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityTargetLivingEntityEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.player.PlayerBedLeaveEvent;
+import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerInteractEntityEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.player.PlayerRespawnEvent;
 import org.bukkit.inventory.EquipmentSlotGroup;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
@@ -214,10 +216,10 @@ public class MorphManager implements Listener, Runnable {
 
         // Invisible: hidden from every other player's client outright
         // (armor and held items included — a potion alone would leave
-        // those floating), plus the effect as a second skin.
-        for (Player viewer : Bukkit.getOnlinePlayers()) {
-            if (!viewer.equals(player)) viewer.hidePlayer(plugin, player);
-        }
+        // those floating), plus the effect as a second skin. The hide
+        // is not a one-time write: slowTick and the tracker-invalidating
+        // events re-assert it for the shape's whole life (1.4.20).
+        hideFromOthers(player);
         player.addPotionEffect(new PotionEffect(PotionEffectType.INVISIBILITY,
                 20 * 60 * 60, 0, false, false, false));
 
@@ -338,6 +340,49 @@ public class MorphManager implements Listener, Runnable {
         omenServedThisSession.remove(uuid);
     }
 
+    // ---------------------------------------------------------- visibility
+
+    /**
+     * Hides one morphed player from every other online player — the
+     * whole player (model, armor, held items; the nametag has its own
+     * suppression below). The morphed player's own view is untouched:
+     * a player is never hidden from themselves.
+     */
+    private void hideFromOthers(Player player) {
+        for (Player viewer : Bukkit.getOnlinePlayers()) {
+            if (!viewer.equals(player)) viewer.hidePlayer(plugin, player);
+        }
+    }
+
+    /** Hides every currently-morphed player from one viewer (a joiner, a respawned witness). */
+    private void hideMorphedFrom(Player viewer) {
+        for (UUID uuid : active.keySet()) {
+            Player morphed = Bukkit.getPlayer(uuid);
+            if (morphed != null && !morphed.equals(viewer)) viewer.hidePlayer(plugin, morphed);
+        }
+    }
+
+    /**
+     * THE RE-ASSERT (1.4.20): recomputes the full hide bookkeeping
+     * (MorphLogic.hidePairs) from the live sets and writes every pair
+     * again. hidePlayer on a pair that already holds is a cheap no-op
+     * on a well-behaved platform; on one whose entity tracker silently
+     * rebuilt the pair's view (range re-entry, world change, respawn),
+     * this is the write that closes the gap. Called on every
+     * tracker-invalidating event; slowTick additionally re-asserts
+     * each shape's own hide once a second as the backstop, so no
+     * single missed event can leave a body standing beside its proxy.
+     */
+    private void reassertHides() {
+        Map<UUID, Player> byId = new HashMap<>();
+        for (Player p : Bukkit.getOnlinePlayers()) byId.put(p.getUniqueId(), p);
+        for (MorphLogic.HidePair pair : MorphLogic.hidePairs(byId.keySet(), active.keySet())) {
+            Player viewer = byId.get(pair.viewer());
+            Player morphed = byId.get(pair.morphed());
+            if (viewer != null && morphed != null) viewer.hidePlayer(plugin, morphed);
+        }
+    }
+
     // ------------------------------------------------------------- nametags
 
     private static final String MORPH_TEAM = "argutus_morph";
@@ -428,6 +473,20 @@ public class MorphManager implements Listener, Runnable {
 
     private void slowTick(Player player, Active a) {
         UUID uuid = player.getUniqueId();
+        // Re-assert the HIDE and the invisibility skin on the same
+        // discipline as size/flight below (1.4.20): the hide was
+        // written once at morph time and any tracker rebuild since —
+        // the shape flying out of and back into a witness's tracking
+        // range above all — silently unmade it, leaving the player
+        // visible beside their own proxy. Re-writing it every second
+        // bounds any such leak to a blink; the skin is refreshed
+        // before its fixed hour can run out under a long-held shape.
+        hideFromOthers(player);
+        PotionEffect invis = player.getPotionEffect(PotionEffectType.INVISIBILITY);
+        if (MorphLogic.invisibilityNeedsRefresh(invis == null, invis == null ? 0L : invis.getDuration())) {
+            player.addPotionEffect(new PotionEffect(PotionEffectType.INVISIBILITY,
+                    20 * 60 * 60, 0, false, false, false));
+        }
         // Re-assert the shape's size/flight against outside writes (respawn etc.).
         AttributeInstance scale = player.getAttribute(Attribute.SCALE);
         double want = MorphLogic.morphScale(a.form, morphScaleConfig(a.form));
@@ -687,13 +746,30 @@ public class MorphManager implements Listener, Runnable {
     public void onJoin(PlayerJoinEvent event) {
         Player joiner = event.getPlayer();
         // A new arrival must not see the people inside their shapes.
-        for (UUID uuid : active.keySet()) {
-            Player morphed = Bukkit.getPlayer(uuid);
-            if (morphed != null && !morphed.equals(joiner)) joiner.hidePlayer(plugin, morphed);
-        }
+        hideMorphedFrom(joiner);
         Bukkit.getScheduler().runTaskLater(plugin, () -> {
             if (joiner.isOnline()) deliverOmenIfPending(joiner);
         }, 40L);
+    }
+
+    @EventHandler
+    public void onChangedWorld(PlayerChangedWorldEvent event) {
+        // A world change rebuilds entity trackers on BOTH sides of the
+        // move — the traveller's view of everyone, and everyone's view
+        // of the traveller — and a rebuilt tracker can quietly forget
+        // a hide (1.4.20). Re-assert the whole bookkeeping; the proxy
+        // itself needs no handler (the tick respawns it at the
+        // player's side, as it always has).
+        reassertHides();
+    }
+
+    @EventHandler
+    public void onRespawn(PlayerRespawnEvent event) {
+        // A respawned witness's entity view is rebuilt from scratch:
+        // re-hide every shape from them. (A morphed player never
+        // respawns in form — death sheds the shape — so only the
+        // viewer side needs the write.)
+        hideMorphedFrom(event.getPlayer());
     }
 
     @EventHandler
@@ -713,8 +789,9 @@ public class MorphManager implements Listener, Runnable {
         unmorph(event.getEntity(), false);
     }
 
-    // World changes need no handler: the tick sees the proxy in the wrong
-    // world and respawns it at the player's side.
+    // World changes need no PROXY handler: the tick sees the proxy in
+    // the wrong world and respawns it at the player's side. The HIDE
+    // does need one — see onChangedWorld above (1.4.20).
 
     /**
      * Damage (Tyler's combat ruling): (a) damage TO a proxy creature
@@ -724,15 +801,25 @@ public class MorphManager implements Listener, Runnable {
      * creature's vanilla HP): the player's own HP is untouched while
      * the pool lasts; when the pool empties the form BREAKS and only
      * the excess spills onto the player. Every source that reaches
-     * this handler drains the pool uniformly — but sunlight never
-     * reaches it for a vampire: the engine exempts morphed vampires
-     * from the sun burn outright (Tyler's ruling, 2026-12-05).
+     * this handler drains the pool uniformly — with two carve-outs:
+     * sunlight never reaches it for a vampire (the engine exempts
+     * morphed vampires from the sun burn outright, Tyler's ruling,
+     * 2026-12-05), and a PROXY's positioning artifacts (SUFFOCATION,
+     * CONTACT) never reach the pool at all (1.4.20,
+     * MorphLogic.proxyDamageRoutes).
      */
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onDamage(EntityDamageEvent event) {
         UUID ownerId = proxyOwners.get(event.getEntity().getUniqueId());
         if (ownerId != null) {
             event.setCancelled(true);
+            // Positioning artifacts never reach the pool (1.4.20,
+            // MorphLogic.proxyDamageRoutes): the proxy is glued to the
+            // player's exact position with its AI off, so SUFFOCATION
+            // and CONTACT are the glue's doing, not the world's hit —
+            // the event stays cancelled (the creature takes nothing)
+            // but the pool does not bleed for geometry.
+            if (!MorphLogic.proxyDamageRoutes(event.getCause().name())) return;
             Player owner = Bukkit.getPlayer(ownerId);
             Active a = active.get(ownerId);
             if (owner != null && a != null) absorbIntoPool(owner, a, event.getDamage());

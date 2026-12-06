@@ -11,10 +11,15 @@ import java.util.logging.Logger;
 
 /**
  * Per-church morph traits + beacons (1.4.17): one small file,
- * {@code morph-churches.yml} in the plugin data folder — the shared
- * directory, so both servers read the same churches, exactly as with
- * the per-player files. A "church" here is an ArgutusFaith religion
- * (churches are Faith's; Races only records what a church TEACHES).
+ * {@code morph-churches.yml} in the SHARED {@code players/} directory
+ * (1.4.20 — the file originally sat in the data-folder ROOT, which is
+ * NOT shared: vanilla bind-mounts only hybrid's ArgutusRaces/players
+ * directory, so a root file would have diverged the first time either
+ * server wrote it; the store's design always promised the shared
+ * directory and now the path keeps the promise), so both servers read
+ * the same churches, exactly as with the per-player files. A "church"
+ * here is an ArgutusFaith religion (churches are Faith's; Races only
+ * records what a church TEACHES).
  *
  * Each entry: the designated morph TRAIT (the form the church's rite
  * bestows — set by the founder, from a form the founder holds), the
@@ -38,8 +43,18 @@ public class MorphChurchStore {
     private final File file;
     private final Logger logger;
 
+    /**
+     * The store's file: {@code players/morph-churches.yml} under the
+     * data folder — inside the one directory both servers share (see
+     * the class header). Static and pure so the resolution itself is
+     * unit-tested: the store must never drift back to the root.
+     */
+    public static File storeFile(File dataFolder) {
+        return new File(new File(dataFolder, "players"), "morph-churches.yml");
+    }
+
     public MorphChurchStore(File dataFolder, Logger logger) {
-        this.file = new File(dataFolder, "morph-churches.yml");
+        this.file = storeFile(dataFolder);
         this.logger = logger;
     }
 

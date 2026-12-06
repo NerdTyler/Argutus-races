@@ -128,6 +128,23 @@ class MorphStoreTest {
     }
 
     @Test
+    void churchStoreResolvesIntoTheSharedPlayersDirectory() {
+        // 1.4.20: the store lives in players/ — the ONE directory both
+        // servers share (vanilla bind-mounts hybrid's ArgutusRaces/
+        // players). In the data-folder root it would silently diverge.
+        File folder = dir.toFile();
+        File resolved = MorphChurchStore.storeFile(folder);
+        assertEquals(new File(new File(folder, "players"), "morph-churches.yml"), resolved);
+        assertEquals("players", resolved.getParentFile().getName());
+
+        // And a write lands at the shared path — never at the root.
+        MorphChurchStore churches = new MorphChurchStore(folder, Logger.getLogger("test"));
+        churches.designate("CULT_OF_THE_BLOOD", MorphForm.BAT, UUID.randomUUID());
+        assertTrue(resolved.isFile());
+        assertFalse(new File(folder, "morph-churches.yml").exists());
+    }
+
+    @Test
     void beaconCanExistBeforeAnyTrait() {
         // A beacon marks the church itself — finding churches is meant
         // to be easy, trait or no trait.

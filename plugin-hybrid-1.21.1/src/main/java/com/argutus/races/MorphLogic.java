@@ -1,5 +1,8 @@
 package com.argutus.races;
 
+import java.util.Collection;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -330,5 +333,77 @@ public final class MorphLogic {
      */
     public static boolean batAwake(boolean playerOnGround) {
         return !playerOnGround;
+    }
+
+    // ------------------------------------------------------- the hidden body
+
+    /** One (viewer, morphed) pair whose hide must hold: the viewer must never see the morphed player's own body. */
+    public record HidePair(UUID viewer, UUID morphed) {}
+
+    /**
+     * THE HIDE BOOKKEEPING (1.4.20): the complete set of hides that
+     * must hold right now — every morphed player hidden from every
+     * OTHER online player, nobody hidden from themselves. This set is
+     * a pure function of (who is online, who is morphed), so it does
+     * not matter HOW the world arrived at those sets: a morph that
+     * began before a join, a join after a morph, a world change, a
+     * respawn, a relog — recomputing the pairs always yields the same
+     * answer, and the hands re-assert the whole set on every such
+     * event and once a second besides. (1.4.19 wrote each hide exactly
+     * once, at morph time or join time, and never again: any platform
+     * tracker rebuild in between — a flying shape leaving and
+     * re-entering a witness's tracking range, a dimension change —
+     * silently unmade it, and the player stood visible beside their
+     * own proxy until they shed the shape.)
+     */
+    public static Set<HidePair> hidePairs(Collection<UUID> online, Collection<UUID> morphed) {
+        Set<HidePair> out = new LinkedHashSet<>();
+        if (online == null || morphed == null) return out;
+        for (UUID m : morphed) {
+            if (m == null) continue;
+            for (UUID viewer : online) {
+                if (viewer == null || viewer.equals(m)) continue;
+                out.add(new HidePair(viewer, m));
+            }
+        }
+        return out;
+    }
+
+    /**
+     * The invisibility skin's refresh rule (1.4.20): the effect is the
+     * hide's second layer, and a morph can outlive any fixed duration
+     * (a fed shape — a cursed treant drinking moonlight — holds for
+     * hours), so the hands refresh it whenever it is absent or worn
+     * below the last half minute. Refreshing early is harmless: the
+     * effect carries no particles and no icon.
+     */
+    public static boolean invisibilityNeedsRefresh(boolean present, long remainingTicks) {
+        return !present || remainingTicks < 20L * 30L;
+    }
+
+    // ------------------------------------------------- proxy damage routing
+
+    /**
+     * PROXY DAMAGE ROUTING (1.4.20): which damage causes suffered by a
+     * proxy creature route into the owner's form pool. The proxy is a
+     * genuine creature and the world may hit it — ENTITY_ATTACK,
+     * PROJECTILE, FIRE, LAVA, FALL, MAGIC and the rest all route,
+     * exactly as the combat ruling prescribes. Two causes NEVER
+     * route, because they are not the world hitting the animal — they
+     * are the glue's own artifact: SUFFOCATION and CONTACT are imposed
+     * by POSITION, and the proxy has no say in its position (AI off,
+     * teleported onto the player's exact spot every tick). A bat
+     * whose person hugs a wall or brushes a cactus would bleed its
+     * pool dry on geometry alone — and the player's own body already
+     * pays those same causes itself through the player-damage path,
+     * so routing the proxy's share would charge one hazard twice.
+     * (Tyler, 2026-12-06: "i take damage whenever i get too close to
+     * a block.") The exempt events are still CANCELLED on the creature
+     * — the proxy never takes the damage itself either; it simply
+     * does not bleed the pool. The decision takes the cause NAME (the
+     * grave-bloom pattern) so it stays headless-testable.
+     */
+    public static boolean proxyDamageRoutes(String causeName) {
+        return !"SUFFOCATION".equals(causeName) && !"CONTACT".equals(causeName);
     }
 }
