@@ -36,12 +36,19 @@ public final class WorldState {
         return time < 13000L || time > 23000L;
     }
 
+    /** Nothing overhead: the column's highest block does not rise above the feet. */
+    static boolean skyExposed(Location loc) {
+        return loc.getWorld().getHighestBlockYAt(loc) <= loc.getBlockY();
+    }
+
     /** Standing in direct sunlight: daytime, fully sky-exposed, overworld. */
     public static boolean inDirectSunlight(Player player) {
         Location loc = player.getLocation();
-        if (player.getWorld().getEnvironment() != World.Environment.NORMAL) return false;
-        if (!isDay(player)) return false;
-        return loc.getBlock().getLightFromSky() >= 15;
+        return SubraceLogic.sunExposed(
+                player.getWorld().getEnvironment() == World.Environment.NORMAL,
+                isDay(player),
+                loc.getWorld().getHighestBlockYAt(loc),
+                loc.getBlockY());
     }
 
     /** Raining and exposed to the sky. */
@@ -49,7 +56,7 @@ public final class WorldState {
         Location loc = player.getLocation();
         if (!player.getWorld().hasStorm()) return false;
         if (player.getWorld().getEnvironment() != World.Environment.NORMAL) return false;
-        return loc.getBlock().getLightFromSky() >= 15;
+        return skyExposed(loc);
     }
 
     public static boolean isDark(Player player, ArgutusRaces plugin) {

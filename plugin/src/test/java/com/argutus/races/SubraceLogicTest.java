@@ -134,6 +134,20 @@ class SubraceLogicTest {
     }
 
     @Test
+    void sunExposureIsGeometryNotLight() {
+        // Open day sky: the ground block sits one below the feet — exposed.
+        assertTrue(SubraceLogic.sunExposed(true, true, 74, 75));
+        // Standing on the column's highest block (a roof, a treetop): exposed.
+        assertTrue(SubraceLogic.sunExposed(true, true, 75, 75));
+        // Anything above the feet is cover, however high or thin.
+        assertFalse(SubraceLogic.sunExposed(true, true, 76, 75));
+        assertFalse(SubraceLogic.sunExposed(true, true, 120, 75));
+        // Night and the other dimensions never burn.
+        assertFalse(SubraceLogic.sunExposed(true, false, 74, 75));
+        assertFalse(SubraceLogic.sunExposed(false, true, 74, 75));
+    }
+
+    @Test
     void graveBloomFeedsFungiAndNetherWartNeverLivingCrops() {
         // The curse's garden: fungi / mushrooms / nether wart thrive.
         assertTrue(SubraceLogic.graveBloomThrives("NETHER_WART"));

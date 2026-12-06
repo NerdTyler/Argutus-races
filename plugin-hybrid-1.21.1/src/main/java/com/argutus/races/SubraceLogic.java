@@ -134,6 +134,28 @@ public final class SubraceLogic {
         return overworld && night && skyLight >= 15;
     }
 
+    // ------------------------------------------ vampire: sun exposure
+
+    /**
+     * SUN EXPOSURE — the vampire sheet's first gate, in Tyler's stated
+     * shape (2026-12-05): "unless there is something over the vampire or
+     * the vampire is wearing a hat, they will take sun damage." Exposure
+     * is a GEOMETRY question — does anything in the vampire's column rise
+     * above his feet? — decided here on block data (the column's highest
+     * block vs the feet), NOT on the light engine's stored sky-light
+     * value. The 1.4.19 post-mortem verified every other link of the sun
+     * chain (engine tick, record load, overlay dispatch, config, damage
+     * tail, the saved light data itself) and the burn still never landed
+     * in live play: the runtime light read is the one input this code
+     * cannot vouch for, so the law no longer depends on it. Exposed iff
+     * overworld, day, and highestBlockY <= feetY (the ground a standing
+     * vampire occupies is one below his feet; anything at or above his
+     * head is overhead cover).
+     */
+    public static boolean sunExposed(boolean overworld, boolean day, int highestBlockY, int feetY) {
+        return overworld && day && highestBlockY <= feetY;
+    }
+
     /** A feeding tick is due once the accumulated seconds reach the rate. */
     public static boolean feedingTickDue(int accumulatedSeconds, int secondsPerFood) {
         return accumulatedSeconds >= Math.max(1, secondsPerFood);
