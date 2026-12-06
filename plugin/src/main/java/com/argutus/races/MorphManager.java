@@ -70,12 +70,16 @@ import java.util.UUID;
  * targets of every mob already hunting them.
  *
  * Trade-offs in form (Tyler's rulings): no attacking, no block/entity
- * interaction; damage knocks the shape off — EXCEPT the plugin's own
- * environmental burns (vampire sun, demon water-acid), which burn the
- * shape WITHOUT tearing it off, so bat form is no sun shelter: the
- * engine marks those burns (markPluginBurn) and this class honors the
- * mark. The hunger burn is SLOW (MorphLogic.foodPointsBurned at the
- * configured minutes-per-point); starving (food 0) drops the form.
+ * interaction; damage drains the form-health pool and knocks the shape
+ * off when the pool empties. The plugin's own environmental burns
+ * drain the pool in form like any other damage (demon water-acid) —
+ * with one exception carved out by Tyler's ruling of 2026-12-05: a
+ * VAMPIRE in an active morph form is sun-resistant, so the engine's
+ * sun burn never reaches a morphed vampire at all (no hearts damage,
+ * no pool drain). That ruling supersedes the original 1.4.17 line
+ * that bat form was no sun shelter. The hunger burn is SLOW
+ * (MorphLogic.foodPointsBurned at the configured minutes-per-point);
+ * starving (food 0) drops the form.
  * There is NO shift cooldown — flickering is allowed.
  */
 public class MorphManager implements Listener, Runnable {
@@ -719,9 +723,10 @@ public class MorphManager implements Listener, Runnable {
      * TO a morphed player drains the form-health pool FIRST (the
      * creature's vanilla HP): the player's own HP is untouched while
      * the pool lasts; when the pool empties the form BREAKS and only
-     * the excess spills onto the player. Every source drains the
-     * pool uniformly — sunlight included: a burning bat's shape is
-     * genuinely burning.
+     * the excess spills onto the player. Every source that reaches
+     * this handler drains the pool uniformly — but sunlight never
+     * reaches it for a vampire: the engine exempts morphed vampires
+     * from the sun burn outright (Tyler's ruling, 2026-12-05).
      */
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onDamage(EntityDamageEvent event) {

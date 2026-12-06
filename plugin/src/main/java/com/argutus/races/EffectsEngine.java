@@ -307,12 +307,18 @@ public class EffectsEngine implements Runnable {
 
     /** The shared sun-damage tail: configured per-tick damage, softened by a failed cure. */
     private void applySunDamage(Player player) {
+        // DESIGN CHANGE (Tyler's ruling, 2026-12-05 — supersedes the
+        // 1.4.17 line "bat shape is no sun shelter"): a vampire in an
+        // active morph form is SUN-RESISTANT. The burn does not apply
+        // at all — neither to the player's hearts nor as a drain on
+        // the form's health pool. The skip lives in this shared tail
+        // so every sun path (the vampire overlay, the relapse sun
+        // axis, the blood demon sheet) honors it identically.
+        // Un-morphed vampires burn exactly as designed.
+        if (plugin.getMorphManager().isMorphed(player.getUniqueId())) return;
         double dmg = plugin.getConfig().getDouble("vampire.sun-damage-per-tick", 1.0)
                 * plugin.getRaceManager().sunDamageFactor(player.getUniqueId());
         if (dmg > 0) {
-            // 1.4.17: the morph runtime is told this burn is the plugin's
-            // own — it burns a morphed vampire IN form (bat shape is no
-            // sun shelter) instead of tearing the shape off.
             player.damage(dmg);
         }
     }
