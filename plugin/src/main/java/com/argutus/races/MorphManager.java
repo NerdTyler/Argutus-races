@@ -26,6 +26,9 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockDispenseArmorEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
+import org.bukkit.event.entity.EntityCombustByBlockEvent;
+import org.bukkit.event.entity.EntityCombustByEntityEvent;
+import org.bukkit.event.entity.EntityCombustEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityTargetLivingEntityEvent;
@@ -812,6 +815,17 @@ public class MorphManager implements Listener, Runnable {
         }
     }
 
+    /** The Hundred Bones: skeletons felled in true shape, the kill credited to a player (1.4.22). */
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onFeatKill(org.bukkit.event.entity.EntityDeathEvent event) {
+        if (!featsEnabled()) return;
+        Player killer = event.getEntity().getKiller();
+        if (killer == null || isMorphed(killer.getUniqueId())) return;
+        if (AvenueLogic.hundredBonesKill(event.getEntityType().name())) {
+            featAdd(killer, AvenueLogic.featFor(MorphForm.SKELETON), 1.0);
+        }
+    }
+
     // -------------------------------------------------------------- beacons
 
     /**
@@ -922,6 +936,27 @@ public class MorphManager implements Listener, Runnable {
     // does need one — see onChangedWorld above (1.4.20).
 
     /**
+     * THE SELF-EXCLUSION, hands side (1.4.22): is this entity the
+     * given player's OWN morph proxy? The decision is MorphLogic's
+     * (ownProxyStrike); this is only the registry read. Every attack
+     * path consults it — the melee re-deal and its signature riders,
+     * the signature projectiles, and the pool-routing chokepoint in
+     * onDamage — so no attack of a player's, by any form present or
+     * future, can land on their own shape.
+     */
+    private boolean isOwnProxy(Player player, Entity entity) {
+        if (player == null || entity == null) return false;
+        return MorphLogic.ownProxyStrike(player.getUniqueId(), proxyOwners.get(entity.getUniqueId()));
+    }
+
+    /** The player behind a damage event: the damager themselves, or a projectile's shooter. */
+    private static Player damageSourcePlayer(EntityDamageByEntityEvent event) {
+        if (event.getDamager() instanceof Player p) return p;
+        if (event.getDamager() instanceof Projectile proj && proj.getShooter() instanceof Player p) return p;
+        return null;
+    }
+
+    /**
      * Damage (Tyler's combat ruling): (a) damage TO a proxy creature
      * is cancelled on the creature and routed into its owner's form
      * pool — the world hit the animal; the shape bleeds. (b) Damage
@@ -929,12 +964,14 @@ public class MorphManager implements Listener, Runnable {
      * creature's vanilla HP): the player's own HP is untouched while
      * the pool lasts; when the pool empties the form BREAKS and only
      * the excess spills onto the player. Every source that reaches
-     * this handler drains the pool uniformly — with two carve-outs:
+     * this handler drains the pool uniformly — with three carve-outs:
      * sunlight never reaches it for a vampire (the engine exempts
      * morphed vampires from the sun burn outright, Tyler's ruling,
-     * 2026-12-05), and a PROXY's positioning artifacts (SUFFOCATION,
+     * 2026-12-05), a PROXY's positioning artifacts (SUFFOCATION,
      * CONTACT) never reach the pool at all (1.4.20,
-     * MorphLogic.proxyDamageRoutes).
+     * MorphLogic.proxyDamageRoutes), and damage whose source is the
+     * proxy's OWN player never routes (1.4.22, the self-exclusion —
+     * MorphLogic.ownProxyStrike).
      */
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onDamage(EntityDamageEvent event) {
@@ -948,6 +985,17 @@ public class MorphManager implements Listener, Runnable {
             // the event stays cancelled (the creature takes nothing)
             // but the pool does not bleed for geometry.
             if (!MorphLogic.proxyDamageRoutes(event.getCause().name())) return;
+            // THE SELF-EXCLUSION at the chokepoint (1.4.22): every
+            // route into a pool passes this branch, so damage sourced
+            // from the proxy's own player is refused here whatever
+            // path the attack took — a pool cannot bleed for its own
+            // player's blow. (The attack gate in onAttack refuses the
+            // hit itself, riders included; this is the guarantee
+            // standing behind it.)
+            if (event instanceof EntityDamageByEntityEvent byEntity) {
+                Player source = damageSourcePlayer(byEntity);
+                if (source != null && MorphLogic.ownProxyStrike(source.getUniqueId(), ownerId)) return;
+            }
             Player owner = Bukkit.getPlayer(ownerId);
             Active a = active.get(ownerId);
             if (owner != null && a != null) absorbIntoPool(owner, a, event.getDamage());
@@ -981,6 +1029,32 @@ public class MorphManager implements Listener, Runnable {
     }
 
     /**
+     * NO BURN (1.4.22, Tyler's ruling): daylight combustion — which
+     * arrives as the PLAIN combust event — never takes on a
+     * daylight-exempt shape (the Skeleton, MorphLogic.
+     * daylightBurnExempt), neither on its proxy creature nor on the
+     * morphed player. Combustion by a BLOCK (standing fire, lava) or
+     * by another ENTITY (a flaming blow) rides the event's
+     * subclasses and is NOT daylight: it burns exactly as it should.
+     * The vampire sun law lives in EffectsEngine and is untouched.
+     */
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onCombust(EntityCombustEvent event) {
+        if (event instanceof EntityCombustByBlockEvent || event instanceof EntityCombustByEntityEvent) return;
+        Entity entity = event.getEntity();
+        UUID ownerId = proxyOwners.get(entity.getUniqueId());
+        if (ownerId != null) {
+            Active a = active.get(ownerId);
+            if (a != null && MorphLogic.daylightBurnExempt(a.form)) event.setCancelled(true);
+            return;
+        }
+        if (entity instanceof Player player) {
+            Active a = active.get(player.getUniqueId());
+            if (a != null && MorphLogic.daylightBurnExempt(a.form)) event.setCancelled(true);
+        }
+    }
+
+    /**
      * COMBAT IN FORM (Tyler's ruling, revising the old no-attack
      * trade-off): PvP and PvE are allowed — but the morph fights as
      * the CREATURE. The player's gear does not apply: the vanilla
@@ -988,15 +1062,41 @@ public class MorphManager implements Listener, Runnable {
      * attack damage with its signature rider (Hoglin/Goat knockback,
      * Golem launch, Bee sting poison, Dolphin ram in water). A
      * morphed player's PROJECTILES are simply cancelled (creatures
-     * do not shoot bows) — except the Blaze's own fireballs, which
-     * land at the vanilla fireball's damage.
+     * do not shoot bows) — except the forms' own signature shots: the
+     * Blaze's fireballs, which land at the vanilla fireball's damage,
+     * and the Skeleton's loosed arrows (1.4.22), which land at the
+     * form's attack damage. And no blow of any kind — melee, rider,
+     * or signature shot — ever lands on the attacker's OWN proxy
+     * (1.4.22, the self-exclusion, MorphLogic.ownProxyStrike).
      */
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onAttack(EntityDamageByEntityEvent event) {
         if (event.getDamager() instanceof org.bukkit.entity.SmallFireball fireball
                 && fireball.getShooter() instanceof Player shooter && isMorphed(shooter.getUniqueId())) {
+            // THE SELF-EXCLUSION (1.4.22): not even the form's own
+            // fireball may land on the shooter's own shape.
+            if (isOwnProxy(shooter, event.getEntity())) {
+                event.setCancelled(true);
+                return;
+            }
             event.setDamage(5.0); // the vanilla blaze fireball's own damage
             return;
+        }
+        // The Skeleton's own arrows (BOWSHOT, 1.4.22) land at the
+        // form's attack damage; every other projectile of a morphed
+        // player's dies at the generic gate below (creatures do not
+        // shoot bows — the skeleton IS the bowman).
+        if (event.getDamager() instanceof org.bukkit.entity.Arrow arrow
+                && arrow.getShooter() instanceof Player shooter && isMorphed(shooter.getUniqueId())) {
+            Active sa = active.get(shooter.getUniqueId());
+            if (sa != null && MorphLogic.signatureShot(sa.form, arrow.getType().name())) {
+                if (isOwnProxy(shooter, event.getEntity())) {
+                    event.setCancelled(true);
+                    return;
+                }
+                event.setDamage(sa.form.attackDamage());
+                return;
+            }
         }
         Player attacker = null;
         boolean projectile = false;
@@ -1017,6 +1117,12 @@ public class MorphManager implements Listener, Runnable {
             return;
         }
         event.setCancelled(true);
+        // THE SELF-EXCLUSION (1.4.22): the vanilla blow is already
+        // cancelled; when the nearest living thing to the swing is the
+        // attacker's OWN shape it is simply never re-dealt — no pool
+        // drain, and applySignature never runs, so no knockback,
+        // launch, or sting can reach the proxy either.
+        if (isOwnProxy(attacker, victim)) return;
         double damage = a.form.attackDamage();
         boolean inWater = attacker.isInWater();
         if (a.form.signature() == MorphForm.MorphSignature.RAM && inWater) damage += 2.0;
@@ -1050,20 +1156,25 @@ public class MorphManager implements Listener, Runnable {
     }
 
     /**
-     * Hands in form: none for the world — with ONE exception, the
-     * Blaze's fireball volley, which rides the attack input (left
-     * click) exactly as Tyler's combat ruling prescribes. Out of
-     * form, a right-click with a form relic wakes the relic's shape.
+     * Hands in form: none for the world — with TWO exceptions, the
+     * ranged signatures, which ride the attack input (left click)
+     * exactly as Tyler's combat ruling prescribes: the Blaze's
+     * fireball volley and the Skeleton's loosed arrow (1.4.22). Out
+     * of form, a right-click with a form relic wakes the relic's
+     * shape.
      */
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onInteract(PlayerInteractEvent event) {
         Player player = event.getPlayer();
         if (isMorphed(player.getUniqueId())) {
             Active a = active.get(player.getUniqueId());
-            if (a != null && a.form.signature() == MorphForm.MorphSignature.FIREBALL
-                    && (event.getAction() == org.bukkit.event.block.Action.LEFT_CLICK_AIR
+            if (a != null && (event.getAction() == org.bukkit.event.block.Action.LEFT_CLICK_AIR
                     || event.getAction() == org.bukkit.event.block.Action.LEFT_CLICK_BLOCK)) {
-                fireVolley(player);
+                if (a.form.signature() == MorphForm.MorphSignature.FIREBALL) {
+                    fireVolley(player);
+                } else if (a.form.signature() == MorphForm.MorphSignature.BOWSHOT) {
+                    looseArrow(player);
+                }
             }
             event.setCancelled(true);
             return;
@@ -1095,6 +1206,26 @@ public class MorphManager implements Listener, Runnable {
             ball.setVelocity(shot.multiply(1.6));
         }
         player.getWorld().playSound(player.getLocation(), org.bukkit.Sound.ENTITY_BLAZE_SHOOT, 0.7f, 1.0f);
+    }
+
+    /**
+     * The Skeleton's shot (1.4.22): ONE true arrow on the attack
+     * input, loosed at full-draw speed; when it lands, onAttack pins
+     * its damage to the form's own attack damage (MorphLogic.
+     * signatureShot). The arrow is the shape's, not the player's
+     * gear: like a wild skeleton's, it cannot be picked up and reused.
+     */
+    private void looseArrow(Player player) {
+        long now = System.currentTimeMillis();
+        long cooldown = plugin.getConfig().getLong("morph.combat.bowshot-cooldown-ms", 1000L);
+        if (now < volleyReadyAt.getOrDefault(player.getUniqueId(), 0L)) return;
+        volleyReadyAt.put(player.getUniqueId(), now + Math.max(0L, cooldown));
+        org.bukkit.Location eye = player.getEyeLocation();
+        org.bukkit.entity.Arrow arrow = player.getWorld().spawn(eye, org.bukkit.entity.Arrow.class);
+        arrow.setShooter(player);
+        arrow.setVelocity(eye.getDirection().multiply(3.0));
+        arrow.setPickupStatus(org.bukkit.entity.AbstractArrow.PickupStatus.DISALLOWED);
+        player.getWorld().playSound(player.getLocation(), org.bukkit.Sound.ENTITY_SKELETON_SHOOT, 0.7f, 1.0f);
     }
 
     // ------------------------------------------------------------- relics

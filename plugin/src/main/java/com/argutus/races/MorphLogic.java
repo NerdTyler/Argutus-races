@@ -134,6 +134,25 @@ public final class MorphLogic {
         return new double[]{remaining, excess};
     }
 
+    /**
+     * THE SIGNATURE SHOT (1.4.22): whether a projectile loosed by a
+     * morphed player is the form's OWN signature shot — the Blaze's
+     * small fireball, the Skeleton's arrow — and so lands at its
+     * pinned damage instead of dying under the standing rule that a
+     * morph's projectiles are cancelled (creatures do not shoot bows;
+     * these two ARE the creature shooting). The decision takes the
+     * projectile's entity type NAME (the proxyDamageRoutes pattern)
+     * so it stays headless-testable.
+     */
+    public static boolean signatureShot(MorphForm form, String projectileTypeName) {
+        if (form == null || projectileTypeName == null) return false;
+        return switch (form.signature()) {
+            case FIREBALL -> "SMALL_FIREBALL".equals(projectileTypeName);
+            case BOWSHOT -> "ARROW".equals(projectileTypeName);
+            default -> false;
+        };
+    }
+
     // ---------------------------------------------------------------- rite
 
     /** The church rite's verdicts, in refusal order. */
@@ -317,9 +336,24 @@ public final class MorphLogic {
         return targetMorphed && !customReason;
     }
 
-    /** The guard read: shapes vanilla treats as a hostile presence (Blaze, Hoglin). */
+    /** The guard read: shapes vanilla treats as a hostile presence (Blaze, Hoglin, Skeleton). */
     public static boolean readsHostile(MorphForm form) {
         return form != null && form.hostile();
+    }
+
+    /**
+     * NO BURN (1.4.22, Tyler's ruling — "Add the skeleton with no
+     * burn"): the shapes that never catch DAYLIGHT fire. A wild
+     * skeleton burns at dawn; the earned skeleton shape does not —
+     * neither the proxy creature nor the morphed player may ignite
+     * or take fire damage from daylight. This is the SHAPE's own law,
+     * not the vampire's: the settled morphed-vampire sun resistance
+     * (1.4.19) is a different rule in a different engine and stands
+     * untouched, and fire from any other source — lava, standing
+     * flame, a flaming sword — burns the shape exactly as it should.
+     */
+    public static boolean daylightBurnExempt(MorphForm form) {
+        return form == MorphForm.SKELETON;
     }
 
     /**
@@ -405,5 +439,29 @@ public final class MorphLogic {
      */
     public static boolean proxyDamageRoutes(String causeName) {
         return !"SUFFOCATION".equals(causeName) && !"CONTACT".equals(causeName);
+    }
+
+    // ------------------------------------------------- the self-exclusion
+
+    /**
+     * THE SELF-EXCLUSION (1.4.22, Tyler's ruling — "Let the attacks
+     * work but not hit the player ghost"): a morphed player's attacks
+     * must NEVER land on their OWN proxy. The shape's body is glued to
+     * the player's exact position, so a swing — above all the Iron
+     * Golem's, 15 damage against its own 100 pool — selects the proxy
+     * as the nearest living thing, and the blow (damage AND riders)
+     * routes straight back into the attacker's own form pool; enough
+     * self-hits break the shape the player is standing in. The
+     * decision is one comparison — the victim's registered proxy
+     * owner IS the attacker — and every attack path consults it (the
+     * melee re-deal and its riders, the signature projectiles, and
+     * the pool-routing chokepoint), so the exclusion is generic to
+     * every form, present and future. Another player's proxy is NOT
+     * excluded (its owner differs: striking someone else's shape
+     * works exactly as before), and a victim that is no proxy at all
+     * (owner null — an ordinary mob or player) is never excluded.
+     */
+    public static boolean ownProxyStrike(UUID attackerId, UUID proxyOwnerId) {
+        return attackerId != null && attackerId.equals(proxyOwnerId);
     }
 }

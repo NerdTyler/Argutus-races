@@ -12,7 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * shape mapping verbatim, vampire precedence over every base race,
  * and the shape properties the rulings pin (the bat fits a 1-block
  * hole; the Iron Golem scales UP; flight belongs to the five flying
- * shapes only; Blaze/Hoglin are the hostile reads).
+ * shapes only; Blaze/Hoglin/Skeleton are the hostile reads).
  */
 class MorphFormTest {
 
@@ -84,6 +84,7 @@ class MorphFormTest {
         assertFalse(MorphForm.HOGLIN.flies());
         assertFalse(MorphForm.GOAT.flies());
         assertFalse(MorphForm.RABBIT.flies());
+        assertFalse(MorphForm.SKELETON.flies());
     }
 
     @Test
@@ -95,14 +96,40 @@ class MorphFormTest {
     }
 
     @Test
-    void hostileReadsAreBlazeAndHoglinOnly() {
+    void hostileReadsAreBlazeHoglinAndSkeleton() {
         assertTrue(MorphForm.BLAZE.hostile());
         assertTrue(MorphForm.HOGLIN.hostile());
+        // The Skeleton (1.4.22, Tyler's ruling): the world reads the
+        // shape as a hostile presence, exactly as it reads a wild one.
+        assertTrue(MorphForm.SKELETON.hostile());
         // The Iron Golem reads as a guardian, never a hostile presence.
         assertFalse(MorphForm.IRON_GOLEM.hostile());
         for (MorphForm f : MorphForm.values()) {
-            if (f != MorphForm.BLAZE && f != MorphForm.HOGLIN) assertFalse(f.hostile(), f.name());
+            if (f != MorphForm.BLAZE && f != MorphForm.HOGLIN && f != MorphForm.SKELETON) {
+                assertFalse(f.hostile(), f.name());
+            }
         }
+    }
+
+    @Test
+    void skeletonIsTheFeatOnlyRow() {
+        // 1.4.22: NO race is born to the skeleton — forIdentity and
+        // baseForm never yield it, whatever the race, with or without
+        // the vampire overlay. The shape is earned (The Hundred
+        // Bones) or not held at all.
+        for (Race race : Race.values()) {
+            assertTrue(MorphForm.forIdentity(race, false) != MorphForm.SKELETON, race.name());
+            assertTrue(MorphForm.forIdentity(race, true) != MorphForm.SKELETON, race.name());
+            assertTrue(MorphForm.baseForm(race) != MorphForm.SKELETON, race.name());
+        }
+        assertEquals("Skeleton", MorphForm.SKELETON.displayName());
+        assertEquals("SKELETON", MorphForm.SKELETON.entityTypeName());
+        assertEquals(1.0, MorphForm.SKELETON.defaultScale(), 1e-9);
+        assertEquals(1.0, MorphForm.SKELETON.walkSpeedMultiplier(), 1e-9);
+        assertEquals(0.10f, MorphForm.SKELETON.flySpeed(), 1e-9);
+        // /morph skeleton resolves through the ordinary name path.
+        assertEquals(MorphForm.SKELETON, MorphForm.fromName("skeleton"));
+        assertEquals(MorphForm.SKELETON, MorphForm.fromName("SKELETON"));
     }
 
     @Test
@@ -131,6 +158,11 @@ class MorphFormTest {
         assertEquals(MorphForm.MorphSignature.LAUNCH, MorphForm.IRON_GOLEM.signature());
         assertEquals(MorphForm.MorphSignature.KNOCKBACK, MorphForm.HOGLIN.signature());
         assertEquals(MorphForm.MorphSignature.RAM, MorphForm.DOLPHIN.signature());
+        // The Skeleton (1.4.22): a wild one's own numbers — twenty
+        // hearts of bone, a three-point blow, and the bow.
+        assertEquals(20, MorphForm.SKELETON.formHealth());
+        assertEquals(3, MorphForm.SKELETON.attackDamage());
+        assertEquals(MorphForm.MorphSignature.BOWSHOT, MorphForm.SKELETON.signature());
     }
 
     @Test

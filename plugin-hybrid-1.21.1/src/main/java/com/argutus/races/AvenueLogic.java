@@ -154,7 +154,9 @@ public final class AvenueLogic {
             new FeatDef(MorphForm.ALLAY, "kindred-song", "Kindred Song",
                     "Commune with wild allays for 60 cumulative seconds.", 60),
             new FeatDef(MorphForm.HORSE, "the-long-road", "The Long Road",
-                    "Travel 10,000 blocks on foot.", 10000));
+                    "Travel 10,000 blocks on foot.", 10000),
+            new FeatDef(MorphForm.SKELETON, "hundred-bones", "The Hundred Bones",
+                    "Kill 100 skeletons.", 100));
 
     public static FeatDef featFor(MorphForm form) {
         if (form == null) return null;
@@ -175,6 +177,20 @@ public final class AvenueLogic {
     /** A feat completes when its quiet counter reaches the (config) threshold. */
     public static boolean featComplete(long progress, long threshold) {
         return threshold > 0 && progress >= threshold;
+    }
+
+    /**
+     * THE HUNDRED BONES' COUNT (1.4.22): which slain creature types
+     * feed the skeleton feat's counter. Both bone-walkers count — the
+     * wither skeleton IS a skeleton (Tyler's ruling); one kill, one
+     * point, no bonus for the nastier brother. The decision takes the
+     * entity type NAME (the proxyDamageRoutes pattern) so it stays
+     * headless-testable; whether the kill was a PLAYER's to claim is
+     * the caller's fact (the death event's killer).
+     */
+    public static boolean hundredBonesKill(String entityTypeName) {
+        return "SKELETON".equalsIgnoreCase(entityTypeName)
+                || "WITHER_SKELETON".equalsIgnoreCase(entityTypeName);
     }
 
     // ------------------------------------------------------- relics

@@ -27,9 +27,17 @@ package com.argutus.races;
  * it fits nothing small, and exiting restores the dwarf's 0.85.
  *
  * {@code hostile} marks the forms vanilla reads as a hostile presence
- * (Blaze, Hoglin) — the read Argutus NPCs guards use through the
- * RaceManager seam. The Iron Golem is NOT hostile: the world reads it
- * as a guardian.
+ * (Blaze, Hoglin, Skeleton) — the read Argutus NPCs guards use through
+ * the RaceManager seam. The Iron Golem is NOT hostile: the world reads
+ * it as a guardian.
+ *
+ * THE SKELETON (1.4.22, Tyler's order 2026-12-07): the table's first
+ * FEAT-ONLY row — no race is born to it (forIdentity/baseForm never
+ * yield it); the shape is earned by any race through The Hundred
+ * Bones feat (AvenueLogic), or not held at all. Two of Tyler's
+ * rulings ride the row: the shape does NOT burn in daylight (see
+ * MorphLogic.daylightBurnExempt), and it fights at range — BOWSHOT,
+ * the second ranged signature after the Blaze's FIREBALL.
  */
 public enum MorphForm {
     BAT("Bat", "BAT", 0.5, true, false, 1.0, 0.12f, false,
@@ -53,7 +61,9 @@ public enum MorphForm {
     ALLAY("Allay", "ALLAY", 0.35, true, false, 1.0, 0.10f, false,
             "You dreamed of music only you could hear, and something small dancing to it.", 20, 1, MorphSignature.NONE),
     HORSE("Horse", "HORSE", 0.9, false, false, 1.6, 0.10f, false,
-            "You dreamed of open ground and the wind going past your ears.", 15, 2, MorphSignature.NONE);
+            "You dreamed of open ground and the wind going past your ears.", 15, 2, MorphSignature.NONE),
+    SKELETON("Skeleton", "SKELETON", 1.0, false, false, 1.0, 0.10f, true,
+            "You dreamed of bones that remembered marching, and woke with your teeth keeping time.", 20, 3, MorphSignature.BOWSHOT);
 
     /** A form's signature attack rider (Tyler's combat ruling: morphs fight as the creature). */
     public enum MorphSignature {
@@ -66,6 +76,8 @@ public enum MorphForm {
         STING,
         /** A ranged fireball volley on the attack input (Blaze). */
         FIREBALL,
+        /** A single true arrow loosed on the attack input (Skeleton). */
+        BOWSHOT,
         /** A ramming charge in its element (Dolphin in water: bonus damage + knockback). */
         RAM
     }

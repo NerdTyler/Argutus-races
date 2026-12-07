@@ -321,6 +321,8 @@ morph:
     pool-refill-seconds: 60
     # The Blaze morph's fireball volley (attack input while morphed).
     blaze-volley-cooldown-ms: 1500
+    # The Skeleton morph's loosed arrow (attack input while morphed).
+    bowshot-cooldown-ms: 1000
   avenues:
     # The nine additional doors (channels 4-12 of twelve). Every one
     # is a module: switch it off or tune it here, no rebuild. Every
@@ -366,6 +368,7 @@ morph:
         the-long-vigil: 30
         kindred-song: 60
         the-long-road: 10000
+        hundred-bones: 100
     tournament-boon:
       enabled: true
     faction-honor:

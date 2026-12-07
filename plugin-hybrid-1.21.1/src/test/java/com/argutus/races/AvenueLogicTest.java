@@ -111,6 +111,33 @@ class AvenueLogicTest {
     }
 
     @Test
+    void hundredBonesFeat() {
+        // 1.4.22: the skeleton's feat — kill 100 skeletons, any race.
+        AvenueLogic.FeatDef def = AvenueLogic.featFor(MorphForm.SKELETON);
+        assertEquals("hundred-bones", def.key());
+        assertEquals("The Hundred Bones", def.name());
+        assertEquals("Kill 100 skeletons.", def.description());
+        assertEquals(100, def.defaultThreshold());
+        assertEquals(def, AvenueLogic.featByKey("hundred-bones"));
+        assertFalse(AvenueLogic.featComplete(99, def.defaultThreshold()));
+        assertTrue(AvenueLogic.featComplete(100, def.defaultThreshold()));
+        assertTrue(AvenueLogic.featComplete(101, def.defaultThreshold()));
+    }
+
+    @Test
+    void hundredBonesCountsBothBoneWalkers() {
+        assertTrue(AvenueLogic.hundredBonesKill("SKELETON"));
+        // The wither skeleton IS a skeleton (Tyler's ruling) — one
+        // kill, one point, no bonus for the nastier brother.
+        assertTrue(AvenueLogic.hundredBonesKill("WITHER_SKELETON"));
+        assertTrue(AvenueLogic.hundredBonesKill("skeleton"), "the read forgives case");
+        assertFalse(AvenueLogic.hundredBonesKill("ZOMBIE"));
+        assertFalse(AvenueLogic.hundredBonesKill("SKELETON_HORSE"), "the horse is nobody's bones to count");
+        assertFalse(AvenueLogic.hundredBonesKill("STRAY"), "a stray is a frozen cousin, not a skeleton");
+        assertFalse(AvenueLogic.hundredBonesKill(null));
+    }
+
+    @Test
     void relicTableAndRoll() {
         AvenueLogic.RelicDrop drop = AvenueLogic.relicDropFor("WARDEN",
                 List.of(new AvenueLogic.RelicDrop("WARDEN", MorphForm.IRON_GOLEM, 0.10)));

@@ -369,9 +369,40 @@ class MorphLogicTest {
     void hostileReadIsTheGuardRead() {
         assertTrue(MorphLogic.readsHostile(MorphForm.BLAZE));
         assertTrue(MorphLogic.readsHostile(MorphForm.HOGLIN));
+        assertTrue(MorphLogic.readsHostile(MorphForm.SKELETON));
         assertFalse(MorphLogic.readsHostile(MorphForm.IRON_GOLEM));
         assertFalse(MorphLogic.readsHostile(MorphForm.BAT));
         assertFalse(MorphLogic.readsHostile(null));
+    }
+
+    @Test
+    void skeletonShapeNeverBurnsInDaylight() {
+        // Tyler's ruling (1.4.22): "Add the skeleton with no burn."
+        assertTrue(MorphLogic.daylightBurnExempt(MorphForm.SKELETON));
+        // No other shape carries the exemption — the vampire's sun
+        // law is a different rule and this one grants nothing to it.
+        for (MorphForm f : MorphForm.values()) {
+            if (f != MorphForm.SKELETON) assertFalse(MorphLogic.daylightBurnExempt(f), f.name());
+        }
+        assertFalse(MorphLogic.daylightBurnExempt(null));
+    }
+
+    @Test
+    void signatureShotsAreTheFormsOwn() {
+        // The two ranged signatures loose their own kind of shot.
+        assertTrue(MorphLogic.signatureShot(MorphForm.BLAZE, "SMALL_FIREBALL"));
+        assertTrue(MorphLogic.signatureShot(MorphForm.SKELETON, "ARROW"));
+        // Crossed wires loose nothing: the skeleton throws no
+        // fireballs, the blaze shoots no arrows.
+        assertFalse(MorphLogic.signatureShot(MorphForm.SKELETON, "SMALL_FIREBALL"));
+        assertFalse(MorphLogic.signatureShot(MorphForm.BLAZE, "ARROW"));
+        // Forms without a ranged signature loose nothing at all.
+        assertFalse(MorphLogic.signatureShot(MorphForm.IRON_GOLEM, "ARROW"));
+        assertFalse(MorphLogic.signatureShot(MorphForm.BEE, "ARROW"));
+        assertFalse(MorphLogic.signatureShot(MorphForm.HORSE, "SMALL_FIREBALL"));
+        assertFalse(MorphLogic.signatureShot(null, "ARROW"));
+        assertFalse(MorphLogic.signatureShot(MorphForm.SKELETON, null));
+        assertFalse(MorphLogic.signatureShot(null, null));
     }
 
     // ------------------------------------------------------- the hidden body
@@ -451,5 +482,27 @@ class MorphLogicTest {
                 "FALLING_BLOCK", "THORNS", "FREEZE", "CUSTOM")) {
             assertTrue(MorphLogic.proxyDamageRoutes(cause), cause + " must route");
         }
+    }
+
+    // ------------------------------------------------- the self-exclusion
+
+    @Test
+    void ownProxyIsNeverTheAttackersTarget() {
+        UUID tyler = UUID.fromString("4494dd07-9a8b-491d-a73e-6e85f304a2a6");
+        UUID other = UUID.fromString("7c524147-1743-44fb-bec6-9841fe058b7f");
+        // The attacker's own proxy (registered owner == attacker):
+        // excluded, always — the golem's swing cannot eat the golem.
+        assertTrue(MorphLogic.ownProxyStrike(tyler, tyler));
+        assertTrue(MorphLogic.ownProxyStrike(other, other));
+        // Another player's proxy: NOT excluded — striking someone
+        // else's shape works exactly as it always has.
+        assertFalse(MorphLogic.ownProxyStrike(tyler, other));
+        assertFalse(MorphLogic.ownProxyStrike(other, tyler));
+        // No proxy at all (an ordinary mob or player victim carries
+        // no registered owner): never excluded.
+        assertFalse(MorphLogic.ownProxyStrike(tyler, null));
+        // No attacker: never excluded.
+        assertFalse(MorphLogic.ownProxyStrike(null, tyler));
+        assertFalse(MorphLogic.ownProxyStrike(null, null));
     }
 }
