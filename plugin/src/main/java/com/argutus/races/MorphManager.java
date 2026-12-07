@@ -24,6 +24,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.block.BlockDispenseArmorEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
@@ -36,11 +37,17 @@ import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
+import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.inventory.InventoryDragEvent;
+import org.bukkit.event.inventory.InventoryType;
 import org.bukkit.inventory.EquipmentSlotGroup;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.PlayerInventory;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -83,6 +90,19 @@ import java.util.UUID;
  * (MorphLogic.foodPointsBurned at the configured minutes-per-point);
  * starving (food 0) drops the form.
  * There is NO shift cooldown — flickering is allowed.
+ *
+ * ARMOR (1.4.21): the hide above removes the player from other
+ * clients entirely, but the morphed player's OWN third-person view
+ * still rendered their worn armor — vanilla draws armor through the
+ * invisibility skin, four pieces floating where the creature flies.
+ * So a morph STOWS the armor: the four pieces move into the
+ * persisted record (ArmorStowLogic decides, RaceManager/RaceStore
+ * persist) and the slots clear for the shape's whole life; unmorph
+ * restores them, and a stow that outlives its session (relog,
+ * restart, death) restores at the next join/respawn instead. While
+ * morphed, putting armor back on is refused at every door (click,
+ * drag, dispenser; the right-click door was already shut with all
+ * interaction in form), so a restore can never collide.
  */
 public class MorphManager implements Listener, Runnable {
 
@@ -183,7 +203,10 @@ public class MorphManager implements Listener, Runnable {
             if (activeForm(uuid) == form) {
                 unmorph(player, true);
             } else if (manager().canMorphForm(uuid, form)) {
-                unmorph(player, false);
+                // A form switch keeps the armor stowed throughout:
+                // the stow carries across, the new morph's own stow
+                // pass finds the slots already empty.
+                unmorph(player, false, false);
                 morph(player, form);
             } else {
                 player.sendMessage(Component.text(MorphLogic.formDenialLine(form,
@@ -212,6 +235,9 @@ public class MorphManager implements Listener, Runnable {
         }
         active.put(uuid, created);
         if (proxy != null) proxyOwners.put(proxy.getUniqueId(), uuid);
+        // The shape wears no armor (1.4.21): stow the four pieces
+        // into the persisted record and clear the slots.
+        stowArmor(player);
         hideNameTag(player);
 
         // Invisible: hidden from every other player's client outright
@@ -294,6 +320,17 @@ public class MorphManager implements Listener, Runnable {
 
     /** Sheds the shape: proxy removed, visibility/size/gait restored through the normal attribute write. */
     public void unmorph(Player player, boolean announce) {
+        unmorph(player, announce, true);
+    }
+
+    /**
+     * The unmorph body. {@code restoreArmor} is false only where the
+     * armor must NOT come back yet: a form switch (the new shape
+     * keeps it stowed) and death (the stow stands in the record and
+     * the respawn restores it — the armor never enters the death
+     * drops, so it can neither scatter nor double).
+     */
+    private void unmorph(Player player, boolean announce, boolean restoreArmor) {
         UUID uuid = player.getUniqueId();
         Active a = active.remove(uuid);
         if (a == null) return;
@@ -312,9 +349,89 @@ public class MorphManager implements Listener, Runnable {
         if (a.form.flies()) player.setFlySpeed(0.1f);
         // Race height + race flight permission, exactly as any join writes them.
         manager().applyAttributes(player);
+        // The armor comes home (1.4.21) — after the shape is fully
+        // off, so nothing about the form can refuse it.
+        if (restoreArmor) restoreArmor(player);
         if (announce) {
             player.sendMessage(Component.text("You shed the shape of the " + a.form.displayName() + ".",
                     NamedTextColor.GRAY));
+        }
+    }
+
+    // ------------------------------------------------------------ armor stow
+
+    /** The four worn pieces in ArmorStowLogic.Slot order (helmet first); nulls for bare slots. */
+    private static List<ItemStack> wornArmor(Player player) {
+        PlayerInventory inv = player.getInventory();
+        return Arrays.asList(inv.getHelmet(), inv.getChestplate(), inv.getLeggings(), inv.getBoots());
+    }
+
+    private static void setArmorSlot(Player player, ArmorStowLogic.Slot slot, ItemStack piece) {
+        PlayerInventory inv = player.getInventory();
+        switch (slot) {
+            case HELMET -> inv.setHelmet(piece);
+            case CHESTPLATE -> inv.setChestplate(piece);
+            case LEGGINGS -> inv.setLeggings(piece);
+            case BOOTS -> inv.setBoots(piece);
+        }
+    }
+
+    /**
+     * Morph-in: the armor goes into the persisted record and the
+     * slots clear. The record write lands FIRST (setStowedArmor +
+     * save) — only then do the slots empty — so no crash window can
+     * lose a piece: the worst case is a piece in both places, which
+     * the restore's DISCARD rule resolves without duplicating.
+     */
+    private void stowArmor(Player player) {
+        UUID uuid = player.getUniqueId();
+        List<ItemStack> worn = wornArmor(player);
+        ItemStack[] standing = manager().stowedArmorOf(uuid);
+        ArmorStowLogic.StowPlan<ItemStack> plan = ArmorStowLogic.planStow(worn,
+                standing == null ? null : Arrays.asList(standing));
+        if (!ArmorStowLogic.hasAny(plan.newStow()) && plan.displaced().isEmpty()) return;
+        manager().setStowedArmor(uuid, plan.newStow().toArray(new ItemStack[0]));
+        manager().save();
+        for (ArmorStowLogic.Slot slot : ArmorStowLogic.Slot.values()) {
+            if (plan.clearWorn().get(slot.ordinal())) setArmorSlot(player, slot, null);
+        }
+        for (ItemStack displaced : plan.displaced()) giveOrDrop(player, displaced);
+    }
+
+    /**
+     * The armor comes back: every stowed piece takes its slot home
+     * (PLACE into an empty slot; DISPLACE — a piece somebody put
+     * there meanwhile is pushed out to the inventory, dropping at
+     * the player's feet only if the inventory is full), or is
+     * recognised as already home (DISCARD) — exactly once each — and
+     * only then is the record's stow cleared, so a crash mid-restore
+     * replays into the DISCARD rule rather than a duplicate. A no-op
+     * when no stow stands.
+     */
+    private void restoreArmor(Player player) {
+        UUID uuid = player.getUniqueId();
+        ItemStack[] stowed = manager().stowedArmorOf(uuid);
+        if (stowed == null) return;
+        ArmorStowLogic.RestorePlan<ItemStack> plan = ArmorStowLogic.planRestore(
+                Arrays.asList(stowed), wornArmor(player),
+                (a, b) -> a.isSimilar(b) && a.getAmount() == b.getAmount());
+        for (ArmorStowLogic.Slot slot : ArmorStowLogic.Slot.values()) {
+            ArmorStowLogic.RestoreAction action = plan.actions().get(slot.ordinal());
+            if (action == ArmorStowLogic.RestoreAction.PLACE
+                    || action == ArmorStowLogic.RestoreAction.DISPLACE) {
+                setArmorSlot(player, slot, stowed[slot.ordinal()]);
+            }
+        }
+        for (ItemStack overflow : plan.overflow()) giveOrDrop(player, overflow);
+        manager().setStowedArmor(uuid, null);
+        manager().save();
+    }
+
+    /** Inventory first; whatever does not fit drops at the player's feet. Nothing is voided. */
+    private static void giveOrDrop(Player player, ItemStack piece) {
+        if (piece == null) return;
+        for (ItemStack leftover : player.getInventory().addItem(piece).values()) {
+            player.getWorld().dropItemNaturally(player.getLocation(), leftover);
         }
     }
 
@@ -747,6 +864,10 @@ public class MorphManager implements Listener, Runnable {
         Player joiner = event.getPlayer();
         // A new arrival must not see the people inside their shapes.
         hideMorphedFrom(joiner);
+        // A stow that outlived its session (the player quit, or the
+        // server restarted, mid-morph) restores here: the joiner is
+        // in true shape, so the armor simply comes home (1.4.21).
+        if (!isMorphed(joiner.getUniqueId())) restoreArmor(joiner);
         Bukkit.getScheduler().runTaskLater(plugin, () -> {
             if (joiner.isOnline()) deliverOmenIfPending(joiner);
         }, 40L);
@@ -770,6 +891,9 @@ public class MorphManager implements Listener, Runnable {
         // respawns in form — death sheds the shape — so only the
         // viewer side needs the write.)
         hideMorphedFrom(event.getPlayer());
+        // Death shed the shape but kept the stow: the armor that was
+        // set aside at morph time comes home now (1.4.21).
+        if (!isMorphed(event.getPlayer().getUniqueId())) restoreArmor(event.getPlayer());
     }
 
     @EventHandler
@@ -786,7 +910,11 @@ public class MorphManager implements Listener, Runnable {
 
     @EventHandler
     public void onDeath(PlayerDeathEvent event) {
-        unmorph(event.getEntity(), false);
+        // Death sheds the shape but does NOT restore the armor: the
+        // slots are already empty (stowed at morph time), so nothing
+        // enters the death drops — the stow stands in the record and
+        // the respawn restores it (1.4.21).
+        unmorph(event.getEntity(), false, false);
     }
 
     // World changes need no PROXY handler: the tick sees the proxy in
@@ -1077,6 +1205,55 @@ public class MorphManager implements Listener, Runnable {
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onBlockPlace(BlockPlaceEvent event) {
         if (isMorphed(event.getPlayer().getUniqueId())) event.setCancelled(true);
+    }
+
+    /**
+     * NO ARMOR IN FORM (1.4.21): the stow only stays truthful if the
+     * slots stay empty for the shape's whole life, so every equip
+     * door is shut while morphed — inventory clicks that would place
+     * armor (a click in an armor slot, a shift-click of an armor
+     * piece in the player's own inventory), drags across the armor
+     * slots, and dispenser equips. The fourth door, right-click
+     * equip, needs no handler here: onInteract already cancels every
+     * interaction in form. A refused click is told, once per click,
+     * in the world's voice.
+     */
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onInventoryClick(InventoryClickEvent event) {
+        if (!(event.getWhoClicked() instanceof Player player) || !isMorphed(player.getUniqueId())) return;
+        boolean armorSlot = event.getSlotType() == InventoryType.SlotType.ARMOR;
+        boolean shiftEquip = event.isShiftClick()
+                && event.getClickedInventory() != null
+                && event.getClickedInventory().getType() == InventoryType.PLAYER
+                && event.getCurrentItem() != null
+                && ArmorStowLogic.slotForTypeName(event.getCurrentItem().getType().name()) != null;
+        if (armorSlot || shiftEquip) {
+            event.setCancelled(true);
+            player.sendActionBar(Component.text("The shape wears no armor.", NamedTextColor.GRAY));
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onInventoryDrag(InventoryDragEvent event) {
+        if (!(event.getWhoClicked() instanceof Player player) || !isMorphed(player.getUniqueId())) return;
+        // Armor slots exist as raw slots 5–8 only in the player's own
+        // inventory view; with a container open they are not on screen
+        // at all, so the raw range is only judged in that view.
+        if (event.getView().getTopInventory().getType() != InventoryType.CRAFTING) return;
+        for (int raw : event.getRawSlots()) {
+            if (raw >= 5 && raw <= 8) {
+                event.setCancelled(true);
+                player.sendActionBar(Component.text("The shape wears no armor.", NamedTextColor.GRAY));
+                return;
+            }
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onDispenseArmor(BlockDispenseArmorEvent event) {
+        if (event.getTargetEntity() instanceof Player player && isMorphed(player.getUniqueId())) {
+            event.setCancelled(true);
+        }
     }
 
     /**

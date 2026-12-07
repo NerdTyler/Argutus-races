@@ -1,6 +1,7 @@
 package com.argutus.races;
 
 import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.inventory.ItemStack;
 
 import java.io.File;
 import java.io.IOException;
@@ -83,6 +84,18 @@ public class RaceStore {
         public long morphDebtUntil;
         // Thematic feats: quiet counters, feat key -> progress.
         public java.util.Map<String, Long> morphFeats = new java.util.LinkedHashMap<>();
+        // Armor stow (1.4.21): the four armor pieces a morph set aside
+        // (ArmorStowLogic.Slot order — helmet, chestplate, leggings,
+        // boots; nulls for pieces not worn). The stow is what lets a
+        // morph survive relogs, restarts and death with its armor
+        // intact: it is written BEFORE the slots clear and consumed
+        // whole at restore.
+        public List<ItemStack> morphStowedArmor = new ArrayList<>();
+
+        /** True when the stow holds at least one piece. */
+        public boolean hasStowedArmor() {
+            return ArmorStowLogic.hasAny(morphStowedArmor);
+        }
 
         /** True when the record carries no state at all (a player who never interacted). */
         public boolean isEmpty() {
@@ -93,7 +106,8 @@ public class RaceStore {
                     && !hasLineage
                     && !morphRolled && !morphUnlocked && !morphUsed && morphBeacons == null
                     && morphForms.isEmpty() && !morphBatRolled && morphFeats.isEmpty()
-                    && morphTeachReadyAt == 0 && morphPetitionAt == 0 && morphDebtUntil == 0;
+                    && morphTeachReadyAt == 0 && morphPetitionAt == 0 && morphDebtUntil == 0
+                    && !hasStowedArmor();
         }
     }
 
@@ -197,6 +211,14 @@ public class RaceStore {
                 rec.morphFeats.put(key, featsSec.getLong(key, 0L));
             }
         }
+        // Armor stow (1.4.21): one ItemStack per worn slot, keyed by
+        // ArmorStowLogic.Slot name; absent keys read back as nulls.
+        List<ItemStack> stow = new ArrayList<>();
+        for (ArmorStowLogic.Slot slot : ArmorStowLogic.Slot.values()) {
+            stow.add(yaml.getItemStack("morph-stowed-armor."
+                    + slot.name().toLowerCase(java.util.Locale.ROOT)));
+        }
+        if (ArmorStowLogic.hasAny(stow)) rec.morphStowedArmor = stow;
         // Migration (per-form design change): a legacy single unlock
         // becomes a grant of the character's native form.
         if (rec.morphForms.isEmpty() && rec.morphUnlocked) {
@@ -252,6 +274,15 @@ public class RaceStore {
         }
         for (java.util.Map.Entry<String, Long> e : rec.morphFeats.entrySet()) {
             if (e.getValue() != null && e.getValue() > 0) yaml.set("morph-feats." + e.getKey(), e.getValue());
+        }
+        if (rec.hasStowedArmor()) {
+            List<ItemStack> stow = ArmorStowLogic.fixed(rec.morphStowedArmor);
+            for (ArmorStowLogic.Slot slot : ArmorStowLogic.Slot.values()) {
+                ItemStack piece = stow.get(slot.ordinal());
+                if (piece != null) {
+                    yaml.set("morph-stowed-armor." + slot.name().toLowerCase(java.util.Locale.ROOT), piece);
+                }
+            }
         }
         saveYaml(yaml, playerFile(uuid), playersDir);
     }

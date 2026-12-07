@@ -135,6 +135,10 @@ public class RaceManager {
     private final Map<UUID, Map<String, Long>> morphFeatProgress = new HashMap<>();
     private final Set<UUID> morphUsed = new HashSet<>();
     private final Map<UUID, Boolean> morphBeaconToggles = new HashMap<>();
+    // Armor stow (1.4.21, persisted): the four pieces a morph set
+    // aside, ArmorStowLogic.Slot order. Written through to the record
+    // on the morph's own save, so the armor outlives the session.
+    private final Map<UUID, ItemStack[]> morphStowedArmor = new HashMap<>();
     private final MorphChurchStore churchStore;
 
     // Citizen morph state (1.4.17, founder-agnostic): citizens carry
@@ -213,6 +217,7 @@ public class RaceManager {
         morphFeatProgress.clear();
         morphUsed.clear();
         morphBeaconToggles.clear();
+        morphStowedArmor.clear();
         citizenLineage.clear();
         citizenTeachReadyAt.clear();
         citizenMorphRolled.clear();
@@ -343,6 +348,10 @@ public class RaceManager {
         if (!rec.morphFeats.isEmpty()) morphFeatProgress.put(uuid, new HashMap<>(rec.morphFeats));
         if (rec.morphUsed) morphUsed.add(uuid);
         if (rec.morphBeacons != null) morphBeaconToggles.put(uuid, rec.morphBeacons);
+        if (rec.hasStowedArmor()) {
+            List<ItemStack> stow = ArmorStowLogic.fixed(rec.morphStowedArmor);
+            morphStowedArmor.put(uuid, stow.toArray(new ItemStack[0]));
+        }
     }
 
     private RaceStore.PlayerRecord recordFromMaps(UUID uuid) {
@@ -405,6 +414,8 @@ public class RaceManager {
         if (featsNow != null) rec.morphFeats.putAll(featsNow);
         rec.morphUsed = morphUsed.contains(uuid);
         rec.morphBeacons = morphBeaconToggles.get(uuid);
+        ItemStack[] stowNow = morphStowedArmor.get(uuid);
+        if (stowNow != null) rec.morphStowedArmor = new ArrayList<>(java.util.Arrays.asList(stowNow));
         return rec;
     }
 
@@ -449,6 +460,7 @@ public class RaceManager {
         morphFeatProgress.remove(uuid);
         morphUsed.remove(uuid);
         morphBeaconToggles.remove(uuid);
+        morphStowedArmor.remove(uuid);
         relapseStages.remove(uuid);
         loadedPlayers.remove(uuid);
         dirtyPlayers.remove(uuid);
@@ -1505,6 +1517,44 @@ public class RaceManager {
     public boolean morphUsed(UUID uuid) {
         ensureLoaded(uuid);
         return morphUsed.contains(uuid);
+    }
+
+    /**
+     * The armor stow standing in the record (1.4.21): a defensive copy
+     * of the four pieces (ArmorStowLogic.Slot order), or null when no
+     * stow stands. The stow is the morph's promise that the armor
+     * comes back — it survives relog, restart and death because it
+     * lives here, in the persisted record, not in the session.
+     */
+    public ItemStack[] stowedArmorOf(UUID uuid) {
+        ensureLoaded(uuid);
+        ItemStack[] stow = morphStowedArmor.get(uuid);
+        if (stow == null) return null;
+        ItemStack[] copy = new ItemStack[stow.length];
+        for (int i = 0; i < stow.length; i++) copy[i] = stow[i] == null ? null : stow[i].clone();
+        return copy;
+    }
+
+    /**
+     * Writes (or clears, with null / an all-empty set) the armor stow
+     * and marks the record dirty — the caller saves, so the write
+     * lands in the same breath as the slot change it belongs to.
+     */
+    public void setStowedArmor(UUID uuid, ItemStack[] pieces) {
+        ensureLoaded(uuid);
+        List<ItemStack> fixed = ArmorStowLogic.fixed(
+                pieces == null ? null : java.util.Arrays.asList(pieces));
+        if (!ArmorStowLogic.hasAny(fixed)) {
+            if (morphStowedArmor.remove(uuid) != null) touch(uuid);
+            return;
+        }
+        ItemStack[] copy = new ItemStack[ArmorStowLogic.SLOT_COUNT];
+        for (int i = 0; i < copy.length; i++) {
+            ItemStack piece = fixed.get(i);
+            copy[i] = piece == null ? null : piece.clone();
+        }
+        morphStowedArmor.put(uuid, copy);
+        touch(uuid);
     }
 
     /** A morph was taken: the omen stops, and the form becomes the last-used default candidate. */

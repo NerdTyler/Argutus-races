@@ -188,6 +188,37 @@ class MorphStoreTest {
     }
 
     @Test
+    void recordWithoutAStowWritesNoStowSectionAndReadsClean() {
+        // 1.4.21: the armor stow is opt-in state — a record that never
+        // stowed writes no morph-stowed-armor section at all, and a
+        // fresh read reports an empty stow (so the join/respawn
+        // restore stays a no-op for the never-morphed). The stow's
+        // decision table itself is ArmorStowLogicTest's; the pieces
+        // are ItemStacks, which the registry-era APIs cannot build
+        // off a live server, so the store-level test pins the shape.
+        RaceStore store = store();
+        UUID id = UUID.randomUUID();
+        RaceStore.PlayerRecord rec = new RaceStore.PlayerRecord();
+        rec.race = "TREANT";
+        assertFalse(rec.hasStowedArmor());
+        assertFalse(rec.isEmpty());
+        store.writePlayer(id, rec);
+
+        String text;
+        try {
+            text = java.nio.file.Files.readString(store.playerFile(id).toPath());
+        } catch (java.io.IOException e) {
+            throw new AssertionError(e);
+        }
+        assertFalse(text.contains("morph-stowed-armor"), "no stow, no section");
+
+        RaceStore.PlayerRecord back = store.readPlayer(id);
+        assertFalse(back.hasStowedArmor());
+        assertTrue(back.morphStowedArmor == null
+                || back.morphStowedArmor.stream().allMatch(java.util.Objects::isNull));
+    }
+
+    @Test
     void legacySingleUnlockMigratesToTheNativeForm() {
         RaceStore store = store();
         UUID id = UUID.randomUUID();
