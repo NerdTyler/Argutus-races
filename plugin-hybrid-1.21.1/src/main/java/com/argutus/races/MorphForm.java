@@ -63,7 +63,19 @@ public enum MorphForm {
     HORSE("Horse", "HORSE", 0.9, false, false, 1.6, 0.10f, false,
             "You dreamed of open ground and the wind going past your ears.", 15, 2, MorphSignature.NONE),
     SKELETON("Skeleton", "SKELETON", 1.0, false, false, 1.0, 0.10f, true,
-            "You dreamed of bones that remembered marching, and woke with your teeth keeping time.", 20, 3, MorphSignature.BOWSHOT);
+            "You dreamed of bones that remembered marching, and woke with your teeth keeping time.", 20, 3, MorphSignature.BOWSHOT),
+    /**
+     * THE WOLF (1.4.23, Tyler's order 2026-12-08): the WEREWOLF subrace's
+     * primary shape, appended LAST so every earlier row's ordinal (and
+     * every stored form name) is untouched. Form health 20 (the tamed
+     * wolf's pool), melee only — no signature projectile; the wolf's
+     * bite IS the attack (vanilla wolf damage 4). NOT hostile-read by
+     * default: {@code hostile} stays false, and the forced full-moon
+     * state raises the hostile read dynamically (MorphLogic.readsHostile
+     * with the forced flag) rather than in this table.
+     */
+    WOLF("Wolf", "WOLF", 0.85, false, false, 1.0, 0.10f, false,
+            "You dreamed of running on four feet under a full moon, and woke with the taste of the hunt.", 20, 4, MorphSignature.NONE);
 
     /** A form's signature attack rider (Tyler's combat ruling: morphs fight as the creature). */
     public enum MorphSignature {
@@ -158,6 +170,24 @@ public enum MorphForm {
     }
 
     /**
+     * The two-curse mapping (1.4.23): a werewolf's primary shape is the
+     * WOLF whatever the base race underneath — the exact mirror of
+     * vampire -> BAT. The curses are mutually exclusive, so vampire and
+     * werewolf never both hold; vampire is checked first only because
+     * the legacy row order puts it there.
+     */
+    public static MorphForm forIdentity(Race baseRace, boolean vampire, boolean werewolf) {
+        if (vampire) return BAT;
+        if (werewolf) return WOLF;
+        return baseForm(baseRace);
+    }
+
+    /** The subrace-enum mapping: the carried subrace's primary form wins over the base race's row. */
+    public static MorphForm forIdentity(Race baseRace, Subrace subrace) {
+        return forIdentity(baseRace, subrace == Subrace.VAMPIRE, subrace == Subrace.WEREWOLF);
+    }
+
+    /**
      * The BASE race's own form, ignoring vampirism (per-form model: a
      * vampire's native forms are this PLUS the bat — the bat is the
      * default, never a replacement).
@@ -169,6 +199,7 @@ public enum MorphForm {
             case ELF -> ALLAY;
             case DWARF -> IRON_GOLEM;
             case VAMPIRE -> BAT; // legacy base race, no subrace flag read
+            case WEREWOLF -> WOLF; // legacy/effective row, no subrace flag read
             case ORC -> HOGLIN;
             case HALFLING -> RABBIT;
             case TIEFLING -> GOAT;

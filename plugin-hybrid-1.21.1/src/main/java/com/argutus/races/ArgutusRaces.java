@@ -67,7 +67,7 @@ public class ArgutusRaces extends JavaPlugin {
 
         raceManager.refreshAllOnline();
 
-        getLogger().info("ArgutusRaces enabled: 10 races + the Vampire subrace loaded"
+        getLogger().info("ArgutusRaces enabled: 10 races + the Vampire and Werewolf subraces loaded"
                 + " (citizen turning: " + (npcsHook.available() ? "on" : "off")
                 + ", faith hook: " + (faithHook.available() ? "on" : "off")
                 // The factions hook resolves lazily and retries, so "pending"

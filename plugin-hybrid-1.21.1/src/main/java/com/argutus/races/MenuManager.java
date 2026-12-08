@@ -30,7 +30,16 @@ import java.util.UUID;
 public class MenuManager implements Listener {
 
     public static final class PickHolder implements InventoryHolder {
-        public enum Mode { NORMAL, VAMPIRE_SUBRACE, BASE_CHOICE }
+        public enum Mode { NORMAL, VAMPIRE_SUBRACE, WEREWOLF_SUBRACE, BASE_CHOICE }
+
+    /** The subrace a pick mode layers over the chosen base race (null = plain pick). Generic since 1.4.23. */
+    static Subrace subraceForMode(PickHolder.Mode mode) {
+        return switch (mode) {
+            case VAMPIRE_SUBRACE, BASE_CHOICE -> Subrace.VAMPIRE;
+            case WEREWOLF_SUBRACE -> Subrace.WEREWOLF;
+            case NORMAL -> null;
+        };
+    }
         private final Mode mode;
         public PickHolder(Mode mode) { this.mode = mode; }
         public Mode mode() { return mode; }
@@ -128,7 +137,8 @@ public class MenuManager implements Listener {
      */
     static String pickChromeAction(int slot, PickHolder.Mode mode) {
         if (slot == PICK_HUB_SLOT) return "HUB";
-        if (slot == PICK_MODE_BACK_SLOT && mode == PickHolder.Mode.VAMPIRE_SUBRACE) {
+        if (slot == PICK_MODE_BACK_SLOT && (mode == PickHolder.Mode.VAMPIRE_SUBRACE
+                || mode == PickHolder.Mode.WEREWOLF_SUBRACE)) {
             return "BACK_TO_NORMAL";
         }
         return null;
@@ -231,6 +241,25 @@ public class MenuManager implements Listener {
                 "Refusing costs nothing and is never punished.");
     }
 
+    /** The werewolf turning prompt's lore (1.4.23): the vampire prompt's shape, the moon's terms. */
+    static List<String> turningPromptLoreWerewolf(String sireName, long expireSeconds, long periodMinutes) {
+        return List.of(
+                (sireName == null ? "A werewolf" : sireName) + " offers to turn you.",
+                "",
+                "If you accept:",
+                "- After one turning period (" + periodMinutes + " minutes) you carry the Werewolf subrace.",
+                "- Pack Howl REPLACES your signature active while carried.",
+                "- The night strengthens you; meat feeds you fully, other food half.",
+                "- On FULL-MOON nights the wolf takes you until dawn — no shedding it, no sleep.",
+                "- It lifts ONLY by a faith rite at a church — and that",
+                "- cure stays provisional until a confirmation pilgrimage seals it.",
+                "- Your sire is recorded in your lineage forever.",
+                "",
+                "This offer stands for " + expireSeconds + " seconds.",
+                "Closing this prompt (Esc) REFUSES it — your sire is told.",
+                "Refusing costs nothing and is never punished.");
+    }
+
     /**
      * The Esc-close rule for the turning prompt (S4, NAMED CHOICE:
      * decline on close). A dismissed prompt used to leave the offer
@@ -281,6 +310,8 @@ public class MenuManager implements Listener {
     // so adding a base race past the grid fails a test, not a player.
     static final int[] SLOTS = {10, 11, 12, 13, 14, 15, 16, 20, 21, 22, 24, 25};
     static final int VAMPIRE_SLOT = 23;
+    /** The Werewolf entry in NORMAL mode (1.4.23): a free grid seat, distinct from every race/chrome slot. */
+    static final int WEREWOLF_SLOT = 29;
     private static final Map<Race, Material> ICONS = Map.ofEntries(
             Map.entry(Race.HUMAN, Material.BREAD),
             Map.entry(Race.ELF, Material.BOW),
@@ -342,6 +373,7 @@ public class MenuManager implements Listener {
         String title = switch (mode) {
             case NORMAL -> "Choose Your Race";
             case VAMPIRE_SUBRACE -> "Choose the Race Under the Vampire";
+            case WEREWOLF_SUBRACE -> "Choose the Race Under the Werewolf";
             case BASE_CHOICE -> "Choose Your Base Race (Vampire Carried)";
         };
         Inventory inv = Bukkit.createInventory(new PickHolder(mode), 45,
@@ -358,11 +390,15 @@ public class MenuManager implements Listener {
                     "Ability: " + race.getSpellName(),
                     race.getSpellDesc(),
                     ""));
-            if (mode == PickHolder.Mode.VAMPIRE_SUBRACE || mode == PickHolder.Mode.BASE_CHOICE) {
-                lore.add("With the Vampire subrace: " + SubraceLogic.displayName(
-                        race.getDisplayName(), Subrace.VAMPIRE.getDisplayName(),
-                        SubraceLogic.bespokeVariant(race.name(), Subrace.VAMPIRE.name())));
-                lore.add("Signature becomes Summon Thrall while carried.");
+            Subrace modeSubrace = PickHolder.subraceForMode(mode);
+            if (modeSubrace != null) {
+                // Generic overlay display (1.4.23): NO bespoke variants
+                // exist for the werewolf — bespokeVariant returns null
+                // for it by design, and the plain overlay name renders.
+                lore.add("With the " + modeSubrace.getDisplayName() + " subrace: " + SubraceLogic.displayName(
+                        race.getDisplayName(), modeSubrace.getDisplayName(),
+                        SubraceLogic.bespokeVariant(race.name(), modeSubrace.name())));
+                lore.add("Signature becomes " + modeSubrace.getSignatureSpellName() + " while carried.");
             }
             lore.add("Click to preview");
             inv.setItem(SLOTS[i], makeItem(ICONS.get(race),
@@ -376,8 +412,15 @@ public class MenuManager implements Listener {
                             "vampire package layers on top.",
                             "Summon Thrall takes the signature slot.",
                             "Click to choose the race underneath")));
+            inv.setItem(WEREWOLF_SLOT, makeItem(Material.BONE,
+                    Component.text("Werewolf (Subrace)", NamedTextColor.GOLD), List.of(
+                            "The werewolf curse is a SUBRACE — it rides",
+                            "over any base race. Pick the race first;",
+                            "the moon package layers on top.",
+                            "Pack Howl takes the signature slot.",
+                            "Click to choose the race underneath")));
         }
-        if (mode == PickHolder.Mode.VAMPIRE_SUBRACE) {
+        if (mode == PickHolder.Mode.VAMPIRE_SUBRACE || mode == PickHolder.Mode.WEREWOLF_SUBRACE) {
             // S3: the subrace picker swapped the whole inventory with no
             // way back but Esc + reopen. BACK returns to the plain list.
             inv.setItem(PICK_MODE_BACK_SLOT, makeItem(Material.REDSTONE_BLOCK,
@@ -416,9 +459,11 @@ public class MenuManager implements Listener {
         if (subrace != null) {
             lore.add("");
             lore.add("You will ALSO carry the " + subrace.getDisplayName() + " subrace:");
-            lore.add("- Summon Thrall REPLACES " + race.getSpellName());
+            lore.add("- " + subrace.getSignatureSpellName() + " REPLACES " + race.getSpellName());
             lore.add("  in your signature slot while it is carried.");
-            lore.add("- Sun burns you; beds refuse you; blood feeds you.");
+            lore.add(subrace == Subrace.WEREWOLF
+                    ? "- The night strengthens you; meat is your true diet; the full moon takes you."
+                    : "- Sun burns you; beds refuse you; blood feeds you.");
             lore.add("- It lifts ONLY by a faith rite at a church");
             lore.add("  (requires ArgutusFaith) — there is no other cure.");
             lore.add("- A cure is PROVISIONAL until a confirmation");
@@ -461,11 +506,17 @@ public class MenuManager implements Listener {
         // S4: the expiry and the turning period are stated on the prompt
         // (config values, read at open), and the lore names the Esc rule
         // the close handler enforces — closing IS refusing.
-        List<String> lore = turningPromptLore(sireName,
-                plugin.getConfig().getLong("subrace.turning.offer-expire-seconds", 60L),
-                plugin.getConfig().getLong("subrace.turning.period-minutes", 20L));
-        inv.setItem(13, makeItem(Material.REDSTONE,
-                Component.text("The Turning", NamedTextColor.DARK_RED), lore));
+        boolean wolf = offer.subraceOrVampire() == Subrace.WEREWOLF;
+        String root = wolf ? "werewolf.turning" : "subrace.turning";
+        List<String> lore = wolf
+                ? turningPromptLoreWerewolf(sireName,
+                        plugin.getConfig().getLong(root + ".offer-expire-seconds", 60L),
+                        plugin.getConfig().getLong(root + ".period-minutes", 20L))
+                : turningPromptLore(sireName,
+                        plugin.getConfig().getLong(root + ".offer-expire-seconds", 60L),
+                        plugin.getConfig().getLong(root + ".period-minutes", 20L));
+        inv.setItem(13, makeItem(wolf ? Material.BONE : Material.REDSTONE,
+                Component.text("The Turning", wolf ? NamedTextColor.GOLD : NamedTextColor.DARK_RED), lore));
         inv.setItem(11, makeItem(Material.EMERALD_BLOCK,
                 Component.text("ACCEPT", NamedTextColor.GREEN), List.of("Begin the turning")));
         inv.setItem(15, makeItem(Material.REDSTONE_BLOCK,
@@ -926,14 +977,15 @@ public class MenuManager implements Listener {
             openPickMenu(player, PickHolder.Mode.VAMPIRE_SUBRACE);
             return;
         }
+        if (mode == PickHolder.Mode.NORMAL && slot == WEREWOLF_SLOT) {
+            openPickMenu(player, PickHolder.Mode.WEREWOLF_SUBRACE);
+            return;
+        }
         List<Race> bases = Race.selectableBases();
         for (int i = 0; i < bases.size(); i++) {
             if (SLOTS[i] == slot) {
                 Race race = bases.get(i);
-                Subrace subrace = switch (mode) {
-                    case NORMAL -> null;
-                    case VAMPIRE_SUBRACE, BASE_CHOICE -> Subrace.VAMPIRE;
-                };
+                Subrace subrace = PickHolder.subraceForMode(mode);
                 openConfirmMenu(player, race, subrace, mode);
                 return;
             }
@@ -965,9 +1017,10 @@ public class MenuManager implements Listener {
                     NamedTextColor.GRAY));
             if (holder.subrace() != null) {
                 player.sendMessage(Component.text(
-                        "The Vampire subrace rides with you. Summon Thrall holds your signature slot; "
+                        "The " + holder.subrace().getDisplayName() + " subrace rides with you. "
+                                + holder.subrace().getSignatureSpellName() + " holds your signature slot; "
                                 + "a faith rite at a church is the only cure, provisional until pilgrimage-confirmed.",
-                        NamedTextColor.DARK_RED));
+                        holder.subrace().getColor()));
             }
         } else if (slot == 15) {
             // BACK returns to the mode this flow started in (audit V11):

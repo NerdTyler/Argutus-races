@@ -45,6 +45,13 @@ public final class FactionsHook {
     private Method byIdMethod;
     private Method factionLeaderMethod;
     private boolean leaderSeamProbed;
+    // Homeland sub-seam (1.4.23): Faction#compositionStatus /
+    // #compositionRace + FactionManager#claimOwnerAt(Location).
+    // Probed separately, same discipline as the leader sub-seam.
+    private Method compositionStatusMethod;
+    private Method compositionRaceMethod;
+    private Method claimOwnerAtMethod;
+    private boolean homelandSeamProbed;
     private boolean failureLogged;
 
     public FactionsHook(Logger logger) {
@@ -168,6 +175,69 @@ public final class FactionsHook {
             if (faction == null) return null;
             Object leader = factionLeaderMethod.invoke(faction);
             return leader instanceof UUID uuid ? uuid : null;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** One homeland read: the player's faction composition + whether they stand in that faction's own claimed land. */
+    public record HomelandInfo(String compositionStatus, String compositionRace, boolean inOwnLand) {}
+
+    private void probeHomelandSeam(Object manager) {
+        if (homelandSeamProbed) return;
+        homelandSeamProbed = true;
+        try {
+            Object faction = factionOfMethod.invoke(manager,
+                    UUID.fromString("00000000-0000-0000-0000-000000000000"));
+            Class<?> factionClass;
+            if (faction != null) {
+                factionClass = faction.getClass();
+            } else {
+                // No faction for the probe uuid (the normal case): the
+                // Faction class is resolved by name, the pilgrim-probe
+                // pattern — a missing class leaves the seam dark.
+                factionClass = Class.forName("com.argutus.factions.model.Faction");
+            }
+            compositionStatusMethod = factionClass.getMethod("compositionStatus");
+            compositionRaceMethod = factionClass.getMethod("compositionRace");
+            claimOwnerAtMethod = manager.getClass().getMethod("claimOwnerAt",
+                    org.bukkit.Location.class);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            compositionStatusMethod = null;
+            compositionRaceMethod = null;
+            claimOwnerAtMethod = null;
+        }
+    }
+
+    /**
+     * THE HOMELAND READ (1.4.23): the player's own faction's composition
+     * (status + state race) and whether the player's location stands in
+     * that faction's claimed land (FactionManager#claimOwnerAt). Null
+     * when the hook, the faction, or the seam cannot answer — callers
+     * read null as NO homeland relief (fail to the full penalty).
+     * Factions supplies identity + territory only; the passive itself
+     * is applied inside Races (the vampire sunlight precedent).
+     */
+    public HomelandInfo homelandOf(UUID player, org.bukkit.Location location) {
+        if (player == null || location == null || !resolve()) return null;
+        try {
+            Object manager = managerMethod.invoke(factionsPlugin);
+            if (manager == null) return null;
+            probeHomelandSeam(manager);
+            if (compositionStatusMethod == null || claimOwnerAtMethod == null) return null;
+            Object faction = factionOfMethod.invoke(manager, player);
+            if (faction == null) return null;
+            Object myId = factionIdMethod.invoke(faction);
+            Object status = compositionStatusMethod.invoke(faction);
+            Object stateRace = compositionRaceMethod.invoke(faction);
+            Object owner = claimOwnerAtMethod.invoke(manager, location);
+            boolean inOwn = false;
+            if (owner != null && myId instanceof UUID mine) {
+                Object ownerId = factionIdMethod.invoke(owner);
+                inOwn = mine.equals(ownerId);
+            }
+            return new HomelandInfo(status == null ? null : String.valueOf(status),
+                    stateRace == null ? null : String.valueOf(stateRace), inOwn);
         } catch (ReflectiveOperationException | RuntimeException e) {
             return null;
         }

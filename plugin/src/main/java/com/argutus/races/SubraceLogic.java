@@ -54,7 +54,56 @@ public final class SubraceLogic {
     public static String effectiveRaceId(String baseRaceId, String subraceId) {
         String sub = norm(subraceId);
         if ("VAMPIRE".equals(sub)) return "VAMPIRE";
+        if ("WEREWOLF".equals(sub)) return "WEREWOLF";
         return norm(baseRaceId);
+    }
+
+    // ------------------------------------------- mutual exclusion (1.4.23)
+
+    /** What a subrace grant attempt finds standing in the one slot. */
+    public enum GrantCheck { GRANT, ALREADY_CARRIES, OTHER_CURSE }
+
+    /**
+     * MUTUAL EXCLUSION (Tyler 2026-12-08): the subrace field holds ONE
+     * value, so a second curse can never stack on the first. A grant of
+     * the SAME curse a carrier already holds is ALREADY_CARRIES; a grant
+     * of the OTHER curse is OTHER_CURSE — the attempt fails with a clear
+     * message until the standing curse is cured (curing strips the slot
+     * to the base race, and only then can the other curse take hold).
+     * An empty slot grants freely. Null/invalid ids read as an empty slot
+     * on the existing side and refuse nothing on the new side.
+     */
+    public static GrantCheck grantCheck(String existingSubraceId, String newSubraceId) {
+        String existing = norm(existingSubraceId);
+        String incoming = norm(newSubraceId);
+        if (existing == null || incoming == null) return GrantCheck.GRANT;
+        return existing.equals(incoming) ? GrantCheck.ALREADY_CARRIES : GrantCheck.OTHER_CURSE;
+    }
+
+    /** True when a carrier of {@code existingSubraceId} blocks a turning/grant of {@code newSubraceId}. */
+    public static boolean otherCurseBlocks(String existingSubraceId, String newSubraceId) {
+        return grantCheck(existingSubraceId, newSubraceId) == GrantCheck.OTHER_CURSE;
+    }
+
+    /**
+     * The generalized bestowal decision (1.4.23): the vampire seam's
+     * refusal table with the target curse as a parameter — refuses when
+     * the recipient already carries the TARGET curse, carries the OTHER
+     * curse (mutual exclusion), has no base race, has a turning in
+     * progress, is blessed, or the sire cannot pay. The vampire
+     * {@link #bestowalDecision} delegates here so both seams share one
+     * decision and vampire behaviour is unchanged.
+     */
+    public static BestowalDecision bestowDecision(boolean alreadyTarget, boolean otherCurse,
+                                                  boolean hasRace, boolean pendingTurning,
+                                                  boolean blessed, boolean sireCanPay) {
+        if (alreadyTarget) return BestowalDecision.ALREADY_VAMPIRE;
+        if (otherCurse) return BestowalDecision.OTHER_CURSE;
+        if (!hasRace) return BestowalDecision.NO_BASE_RACE;
+        if (pendingTurning) return BestowalDecision.TURNING_IN_PROGRESS;
+        if (blessed) return BestowalDecision.BLESSED;
+        if (!sireCanPay) return BestowalDecision.SIRE_CANNOT_PAY;
+        return BestowalDecision.GRANT;
     }
 
     /**
@@ -351,8 +400,8 @@ public final class SubraceLogic {
 
     // ------------------------------------------- the bestowal seam (§F14)
 
-    /** What the bestowal seam (RaceManager.bestowVampire) decided. */
-    public enum BestowalDecision { GRANT, ALREADY_VAMPIRE, NO_BASE_RACE, TURNING_IN_PROGRESS, BLESSED, SIRE_CANNOT_PAY }
+    /** What the bestowal seam (RaceManager.bestowVampire / bestowWerewolf) decided. OTHER_CURSE is the 1.4.23 mutual-exclusion refusal. */
+    public enum BestowalDecision { GRANT, ALREADY_VAMPIRE, OTHER_CURSE, NO_BASE_RACE, TURNING_IN_PROGRESS, BLESSED, SIRE_CANNOT_PAY }
 
     /**
      * THE BESTOWAL REFUSAL DECISION (FAITH-SPEC §F14, Races 1.4.15), pure so
@@ -367,12 +416,7 @@ public final class SubraceLogic {
     public static BestowalDecision bestowalDecision(boolean alreadyVampire, boolean hasRace,
                                                     boolean pendingTurning, boolean blessed,
                                                     boolean sireCanPay) {
-        if (alreadyVampire) return BestowalDecision.ALREADY_VAMPIRE;
-        if (!hasRace) return BestowalDecision.NO_BASE_RACE;
-        if (pendingTurning) return BestowalDecision.TURNING_IN_PROGRESS;
-        if (blessed) return BestowalDecision.BLESSED;
-        if (!sireCanPay) return BestowalDecision.SIRE_CANNOT_PAY;
-        return BestowalDecision.GRANT;
+        return bestowDecision(alreadyVampire, false, hasRace, pendingTurning, blessed, sireCanPay);
     }
 
     // ------------------------------------------------- staged onset

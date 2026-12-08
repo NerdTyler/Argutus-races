@@ -43,8 +43,11 @@ import java.util.UUID;
  */
 public class RaceManager {
 
-    /** A consented turning in progress: who sired it, and when it takes hold. */
-    public record PendingTurning(UUID sire, long completesAt) {}
+    /** A consented turning in progress: who sired it, when it takes hold, and which curse it grants (1.4.23). */
+    public record PendingTurning(UUID sire, long completesAt, Subrace subrace) {
+        public PendingTurning(UUID sire, long completesAt) { this(sire, completesAt, Subrace.VAMPIRE); }
+        public Subrace subraceOrVampire() { return subrace == null ? Subrace.VAMPIRE : subrace; }
+    }
 
     /**
      * A turning offer waiting on the target's answer (runtime only).
@@ -53,7 +56,10 @@ public class RaceManager {
      * prompt's close-decline is keyed to the instance it presented —
      * never to the sire alone.
      */
-    public record TurningOffer(UUID sire, long expiresAt, long id) {}
+    public record TurningOffer(UUID sire, long expiresAt, long id, Subrace subrace) {
+        public TurningOffer(UUID sire, long expiresAt, long id) { this(sire, expiresAt, id, Subrace.VAMPIRE); }
+        public Subrace subraceOrVampire() { return subrace == null ? Subrace.VAMPIRE : subrace; }
+    }
 
     /** One sire->progeny link. Cured is a STATUS in the record, never an erasure. */
     public static final class LineageEntry {
@@ -81,8 +87,11 @@ public class RaceManager {
         }
     }
 
-    /** A Door 3 accidental onset in progress: the feeder, and when the sickness took root. */
-    public record OnsetState(UUID sire, long startedAt) {}
+    /** A Door 3 accidental onset in progress: the feeder, when the sickness took root, and which curse it grants (1.4.23). */
+    public record OnsetState(UUID sire, long startedAt, Subrace subrace) {
+        public OnsetState(UUID sire, long startedAt) { this(sire, startedAt, Subrace.VAMPIRE); }
+        public Subrace subraceOrVampire() { return subrace == null ? Subrace.VAMPIRE : subrace; }
+    }
 
     /** A race choice staged by /race select, applied by /race confirm. */
     public record StagedSelection(Race race, Subrace subrace) {}
@@ -106,6 +115,7 @@ public class RaceManager {
     private final Map<UUID, Boolean> kits = new HashMap<>();
     private final Map<UUID, Subrace> subraces = new HashMap<>();
     private final Map<UUID, Long> vampireSince = new HashMap<>();
+    private final Map<UUID, Long> werewolfSince = new HashMap<>();
     private final Map<UUID, Long> wardExpiry = new HashMap<>();
     private final Map<UUID, PendingTurning> pendingTurnings = new HashMap<>();
     private final Map<UUID, OnsetState> onsets = new HashMap<>();            // players, persisted
@@ -114,6 +124,7 @@ public class RaceManager {
     private final Map<UUID, List<Long>> citizenExposures = new HashMap<>();
     private final Map<UUID, LineageEntry> lineage = new HashMap<>();
     private final Set<UUID> vampireHistory = new HashSet<>();   // ever carried VAMPIRE (persisted)
+    private final Set<UUID> werewolfHistory = new HashSet<>();  // ever carried WEREWOLF (persisted, 1.4.23)
     private final Map<UUID, Integer> relapseStages = new HashMap<>(); // runtime cache of Faith's stage
     private final Set<UUID> pendingBaseChoice = new HashSet<>();
 
@@ -128,6 +139,11 @@ public class RaceManager {
     // as single facts are gone; the store migrates legacy records in.
     private final Map<UUID, Map<MorphForm, String>> morphForms = new HashMap<>();
     private final Set<UUID> morphBatRolled = new HashSet<>();
+    private final Set<UUID> morphWolfRolled = new HashSet<>();
+    // Full-moon forced state (1.4.23, runtime): werewolves currently held
+    // in wolf form by the moon. Derived from world time every engine
+    // tick (EffectsEngine), never persisted — dawn recomputes it away.
+    private final Set<UUID> wolfForced = new HashSet<>();
     private final Map<UUID, MorphForm> morphLastForms = new HashMap<>();
     private final Map<UUID, Long> morphTeachReadyAt = new HashMap<>();
     private final Map<UUID, Long> morphPetitions = new HashMap<>();
@@ -197,6 +213,7 @@ public class RaceManager {
         kits.clear();
         subraces.clear();
         vampireSince.clear();
+        werewolfSince.clear();
         wardExpiry.clear();
         pendingTurnings.clear();
         onsets.clear();
@@ -205,11 +222,14 @@ public class RaceManager {
         citizenExposures.clear();
         lineage.clear();
         vampireHistory.clear();
+        werewolfHistory.clear();
         relapseStages.clear();
         pendingBaseChoice.clear();
         morphRolled.clear();
         morphForms.clear();
         morphBatRolled.clear();
+        morphWolfRolled.clear();
+        wolfForced.clear();
         morphLastForms.clear();
         morphTeachReadyAt.clear();
         morphPetitions.clear();
@@ -266,7 +286,9 @@ public class RaceManager {
         if (rec == null) return;
         if (rec.sire != null && rec.started > 0) {
             try {
-                citizenOnsets.put(cid, new OnsetState(UUID.fromString(rec.sire), rec.started));
+                Subrace os = Subrace.fromName(rec.onsetSubrace);
+                citizenOnsets.put(cid, new OnsetState(UUID.fromString(rec.sire), rec.started,
+                        os == null ? Subrace.VAMPIRE : os));
             } catch (IllegalArgumentException ignored) {
             }
         }
@@ -301,22 +323,31 @@ public class RaceManager {
         Subrace sub = Subrace.fromName(rec.subrace);
         if (sub != null) subraces.put(uuid, sub);
         if (rec.vampireHistory) vampireHistory.add(uuid);
+        if (rec.werewolfHistory) werewolfHistory.add(uuid);
         if (sub == Subrace.VAMPIRE) vampireHistory.add(uuid);
         if (rec.vampireSince > 0) {
             vampireSince.put(uuid, rec.vampireSince);
             vampireHistory.add(uuid);
         }
+        if (rec.werewolfSince > 0) {
+            werewolfSince.put(uuid, rec.werewolfSince);
+            werewolfHistory.add(uuid);
+        }
         if (rec.wardUntil > 0) wardExpiry.put(uuid, rec.wardUntil);
         if (rec.turningSire != null && rec.turningCompletes > 0) {
             try {
-                pendingTurnings.put(uuid, new PendingTurning(UUID.fromString(rec.turningSire), rec.turningCompletes));
+                Subrace ts = Subrace.fromName(rec.turningSubrace);
+                pendingTurnings.put(uuid, new PendingTurning(UUID.fromString(rec.turningSire),
+                        rec.turningCompletes, ts == null ? Subrace.VAMPIRE : ts));
             } catch (IllegalArgumentException ignored) {
             }
         }
         if (rec.baseChoicePending) pendingBaseChoice.add(uuid);
         if (rec.onsetSire != null && rec.onsetStarted > 0) {
             try {
-                onsets.put(uuid, new OnsetState(UUID.fromString(rec.onsetSire), rec.onsetStarted));
+                Subrace os = Subrace.fromName(rec.onsetSubrace);
+                onsets.put(uuid, new OnsetState(UUID.fromString(rec.onsetSire), rec.onsetStarted,
+                        os == null ? Subrace.VAMPIRE : os));
             } catch (IllegalArgumentException ignored) {
             }
         }
@@ -334,6 +365,7 @@ public class RaceManager {
         }
         if (rec.morphRolled) morphRolled.add(uuid);
         if (rec.morphBatRolled) morphBatRolled.add(uuid);
+        if (rec.morphWolfRolled) morphWolfRolled.add(uuid);
         Map<MorphForm, String> grants = new EnumMap<>(MorphForm.class);
         for (Map.Entry<String, String> e : rec.morphForms.entrySet()) {
             MorphForm f = MorphForm.fromName(e.getKey());
@@ -362,18 +394,22 @@ public class RaceManager {
         Subrace sub = subraces.get(uuid);
         rec.subrace = sub == null ? null : sub.name();
         rec.vampireHistory = vampireHistory.contains(uuid);
+        rec.werewolfHistory = werewolfHistory.contains(uuid);
         rec.vampireSince = vampireSince.getOrDefault(uuid, 0L);
+        rec.werewolfSince = werewolfSince.getOrDefault(uuid, 0L);
         rec.wardUntil = wardExpiry.getOrDefault(uuid, 0L);
         PendingTurning turning = pendingTurnings.get(uuid);
         if (turning != null) {
             rec.turningSire = turning.sire().toString();
             rec.turningCompletes = turning.completesAt();
+            rec.turningSubrace = turning.subraceOrVampire().name();
         }
         rec.baseChoicePending = pendingBaseChoice.contains(uuid);
         OnsetState onset = onsets.get(uuid);
         if (onset != null) {
             rec.onsetSire = onset.sire().toString();
             rec.onsetStarted = onset.startedAt();
+            rec.onsetSubrace = onset.subraceOrVampire().name();
         }
         List<Long> exp = exposures.get(uuid);
         if (exp != null) rec.exposureTimes = new ArrayList<>(exp);
@@ -389,6 +425,7 @@ public class RaceManager {
         }
         rec.morphRolled = morphRolled.contains(uuid);
         rec.morphBatRolled = morphBatRolled.contains(uuid);
+        rec.morphWolfRolled = morphWolfRolled.contains(uuid);
         Map<MorphForm, String> grantsNow = morphForms.get(uuid);
         if (grantsNow != null) {
             for (Map.Entry<MorphForm, String> e : grantsNow.entrySet()) {
@@ -396,7 +433,7 @@ public class RaceManager {
             }
             // The legacy pair mirrors the default form's grant so any
             // older reader of the file still sees a truthful unlock.
-            MorphForm primary = MorphForm.forIdentity(races.get(uuid), subraces.get(uuid) == Subrace.VAMPIRE);
+            MorphForm primary = MorphForm.forIdentity(races.get(uuid), subraces.get(uuid));
             if (primary != null && grantsNow.containsKey(primary)) {
                 rec.morphUnlocked = true;
                 rec.morphSource = grantsNow.get(primary);
@@ -425,6 +462,7 @@ public class RaceManager {
         if (onset != null) {
             rec.sire = onset.sire().toString();
             rec.started = onset.startedAt();
+            rec.onsetSubrace = onset.subraceOrVampire().name();
         }
         List<Long> exp = citizenExposures.get(cid);
         if (exp != null) rec.exposureTimes = new ArrayList<>(exp);
@@ -443,16 +481,20 @@ public class RaceManager {
         kits.remove(uuid);
         subraces.remove(uuid);
         vampireSince.remove(uuid);
+        werewolfSince.remove(uuid);
         wardExpiry.remove(uuid);
         pendingTurnings.remove(uuid);
         onsets.remove(uuid);
         exposures.remove(uuid);
         lineage.remove(uuid);
         vampireHistory.remove(uuid);
+        werewolfHistory.remove(uuid);
         pendingBaseChoice.remove(uuid);
         morphRolled.remove(uuid);
         morphForms.remove(uuid);
         morphBatRolled.remove(uuid);
+        morphWolfRolled.remove(uuid);
+        wolfForced.remove(uuid);
         morphLastForms.remove(uuid);
         morphTeachReadyAt.remove(uuid);
         morphPetitions.remove(uuid);
@@ -613,6 +655,20 @@ public class RaceManager {
         return sireGateOpen(isVampire(uuid), sireOnCooldown(uuid));
     }
 
+    /**
+     * The two-curse sire gate (1.4.23): a carrier of EITHER curse whose
+     * sire cooldown has run out may offer a turning — of their OWN curse
+     * (the offer carries the sire's subrace; see RaceCommand).
+     */
+    public boolean carrierSireGateOpen(UUID uuid) {
+        return sireGateOpen(isVampire(uuid) || isWerewolf(uuid), sireOnCooldown(uuid));
+    }
+
+    /** The curse this sire turns others to: their own carried subrace, or null. */
+    public Subrace turningSubraceOf(UUID uuid) {
+        return getSubrace(uuid);
+    }
+
     public boolean setRace(Player player, Race race, boolean giveKitIfFirst) {
         return setRace(player, race, null, giveKitIfFirst);
     }
@@ -646,11 +702,13 @@ public class RaceManager {
             boolean newlyCarried = subraces.get(uuid) != subrace;
             subraces.put(uuid, subrace);
             if (subrace == Subrace.VAMPIRE) vampireHistory.add(uuid);
-            if (newlyCarried) vampireSince.put(uuid, System.currentTimeMillis());
-            if (subrace == Subrace.VAMPIRE) {
-                Bukkit.getPluginManager().callEvent(new SubraceGrantedEvent(
-                        uuid, subrace, SubraceLogic.GrantSource.SELECTION, null));
+            if (subrace == Subrace.WEREWOLF) werewolfHistory.add(uuid);
+            if (newlyCarried) {
+                if (subrace == Subrace.WEREWOLF) werewolfSince.put(uuid, System.currentTimeMillis());
+                else vampireSince.put(uuid, System.currentTimeMillis());
             }
+            Bukkit.getPluginManager().callEvent(new SubraceGrantedEvent(
+                    uuid, subrace, SubraceLogic.GrantSource.SELECTION, null));
         }
         clearManagedEffects(player);
         applyAttributes(player);
@@ -698,6 +756,62 @@ public class RaceManager {
         return isVampire(player.getUniqueId());
     }
 
+    /** Carries the WEREWOLF subrace (1.4.23) — the second content of the one slot. */
+    public boolean isWerewolf(UUID uuid) {
+        ensureLoaded(uuid);
+        return subraces.get(uuid) == Subrace.WEREWOLF;
+    }
+
+    public boolean isWerewolf(Player player) {
+        return isWerewolf(player.getUniqueId());
+    }
+
+    /** Carries ANY subrace (either curse) — the mutual-exclusion read. */
+    public boolean carriesSubrace(UUID uuid) {
+        return getSubrace(uuid) != null;
+    }
+
+    private boolean isWerewolfStored(UUID uuid) {
+        if (uuid == null) return false;
+        if (loadedPlayers.contains(uuid)) return subraces.get(uuid) == Subrace.WEREWOLF;
+        RaceStore.PlayerRecord rec = store.readPlayer(uuid);
+        if (rec != null) return Subrace.WEREWOLF == Subrace.fromName(rec.subrace);
+        com.argutus.races.hook.NpcsHook.CitizenInfo info = plugin.getNpcsHook().citizen(uuid);
+        return info != null && info.alreadyWerewolf();
+    }
+
+    // ------------------------------------------- full-moon forced state
+
+    /** The engine's per-tick forced-state write (derived from moon + night each tick; dawn clears it). */
+    public void setWolfForced(UUID uuid, boolean forced) {
+        if (uuid == null) return;
+        if (forced) wolfForced.add(uuid); else wolfForced.remove(uuid);
+    }
+
+    /** True while the full moon holds this werewolf in wolf form (unmorph refused, hostile read on). */
+    public boolean isWolfForced(UUID uuid) {
+        return uuid != null && wolfForced.contains(uuid);
+    }
+
+    /**
+     * THE HOMELAND FACTOR (1.4.23, cross-plugin seam with Factions
+     * 1.6.15): the multiplier on this werewolf's night hunger-drain
+     * PENALTY at their current position — WerewolfLogic's pure decision
+     * over the FactionsHook homeland read (own faction's composition +
+     * own-land standing) and the player's EFFECTIVE race (Subrace
+     * Unity: a werewolf carrier is werewolf-effective). 1.0 whenever
+     * anything is unreadable: no relief on an unverifiable claim.
+     */
+    public double werewolfHomelandPenaltyFactor(Player player) {
+        if (player == null || !isWerewolf(player.getUniqueId())) return 1.0;
+        com.argutus.races.hook.FactionsHook.HomelandInfo info =
+                plugin.getFactionsHook().homelandOf(player.getUniqueId(), player.getLocation());
+        if (info == null) return 1.0;
+        String effective = effectiveRaceId(player.getUniqueId());
+        return WerewolfLogic.homelandPenaltyFactor("werewolf".equals(effective), info.inOwnLand(),
+                info.compositionStatus(), info.compositionRace(), effective);
+    }
+
     /**
      * SUBRACE UNITY: the one effective-race function every ethnostate-facing
      * consumer reads (Factions composition/homeland via its hook, NPC
@@ -709,12 +823,23 @@ public class RaceManager {
         String id = SubraceLogic.effectiveRaceId(
                 races.get(uuid) == null ? null : races.get(uuid).name(),
                 subraces.get(uuid) == null ? null : subraces.get(uuid).name());
+        // WEREWOLF resolves through its legacy Race row exactly as
+        // VAMPIRE does (1.4.23): the enum name IS the effective race
+        // ArgutusFactions' composition/homeland hook reads.
         return id == null ? null : Race.fromName(id);
     }
 
+    /**
+     * The string effective-race id (the seam string consumers read):
+     * "vampire" / "werewolf" while a subrace is carried, else the base
+     * race id — computed from SubraceLogic directly (1.4.23).
+     */
     public String effectiveRaceId(UUID uuid) {
-        Race r = getEffectiveRace(uuid);
-        return r == null ? null : r.name().toLowerCase(Locale.ROOT);
+        ensureLoaded(uuid);
+        String id = SubraceLogic.effectiveRaceId(
+                races.get(uuid) == null ? null : races.get(uuid).name(),
+                subraces.get(uuid) == null ? null : subraces.get(uuid).name());
+        return id == null ? null : id.toLowerCase(Locale.ROOT);
     }
 
     /** Bespoke variant id ("CURSED_TREANT"/"BLOOD_DEMON") or null. */
@@ -748,6 +873,7 @@ public class RaceManager {
 
     public NamedTextColor colorOf(UUID uuid) {
         if (isVampire(uuid)) return Subrace.VAMPIRE.getColor();
+        if (isWerewolf(uuid)) return Subrace.WEREWOLF.getColor();
         Race base = races.get(uuid);
         return base == null ? NamedTextColor.WHITE : base.getColor();
     }
@@ -765,6 +891,23 @@ public class RaceManager {
 
     public long vampireSinceMillis(UUID uuid) {
         return isVampire(uuid) ? vampireSince.getOrDefault(uuid, 0L) : 0L;
+    }
+
+    /** The werewolf sibling (1.4.23, Faith cure seam): when the carried WEREWOLF subrace took hold, or 0. */
+    public long werewolfSinceMillis(UUID uuid) {
+        return isWerewolf(uuid) ? werewolfSince.getOrDefault(uuid, 0L) : 0L;
+    }
+
+    /**
+     * THE generic since seam (1.4.23): the turning instant of whichever
+     * subrace is carried — Faith's generalized cure reads
+     * subraceSinceMillis with vampireSinceMillis/werewolfSinceMillis
+     * as its per-subrace fallbacks. 0 when no subrace is carried.
+     */
+    public long subraceSinceMillis(UUID uuid) {
+        if (isVampire(uuid)) return vampireSinceMillis(uuid);
+        if (isWerewolf(uuid)) return werewolfSinceMillis(uuid);
+        return 0L;
     }
 
     public boolean hasPendingBaseChoice(UUID uuid) {
@@ -794,20 +937,31 @@ public class RaceManager {
     public boolean grantSubrace(UUID uuid, Subrace subrace, SubraceLogic.GrantSource source, UUID sire,
                                 boolean accidental) {
         ensureLoaded(uuid);
+        // MUTUAL EXCLUSION (1.4.23): the one slot — any standing subrace
+        // (same or other curse) refuses the grant; curing is the only way
+        // through. SubraceLogic.grantCheck is the pure decision.
         if (subrace == null || subraces.containsKey(uuid)) return false;
         touch(uuid);
         subraces.put(uuid, subrace);
         if (subrace == Subrace.VAMPIRE) {
             vampireHistory.add(uuid);
             vampireSince.put(uuid, System.currentTimeMillis());
-            if (sire != null) {
-                lineage.put(uuid, new LineageEntry(sire, System.currentTimeMillis(), false, accidental,
-                        SubraceLogic.ritualLineage(source), SubraceLogic.bestowedLineage(source)));
-            }
+        }
+        if (subrace == Subrace.WEREWOLF) werewolfHistory.add(uuid);
+        // Sire lineage is recorded in the SAME store shape for either
+        // curse (1.4.23): who turned whom, when, and by which door.
+        if (sire != null) {
+            lineage.put(uuid, new LineageEntry(sire, System.currentTimeMillis(), false, accidental,
+                    SubraceLogic.ritualLineage(source), SubraceLogic.bestowedLineage(source)));
+            if (subrace == Subrace.VAMPIRE) vampireHistory.add(uuid);
         }
         pendingTurnings.remove(uuid);
         onsets.remove(uuid);
-        rollBatManifestation(uuid); // 1.4.17: a turning rolls for the BAT — independent of the base roll
+        if (subrace == Subrace.VAMPIRE) {
+            rollBatManifestation(uuid); // 1.4.17: a turning rolls for the BAT — independent of the base roll
+        } else if (subrace == Subrace.WEREWOLF) {
+            rollWolfManifestation(uuid); // 1.4.23: a turning rolls for the WOLF — its own one-roll-ever
+        }
         save();
         Bukkit.getPluginManager().callEvent(new SubraceGrantedEvent(uuid, subrace, source, sire));
         Player online = Bukkit.getPlayer(uuid);
@@ -840,21 +994,48 @@ public class RaceManager {
      * (subrace.turning.cooldown-seconds), and the grant lands.
      */
     public boolean bestowVampire(UUID recipient, UUID sire) {
-        if (recipient == null || sire == null) return false;
+        return bestowSubrace(recipient, sire, Subrace.VAMPIRE);
+    }
+
+    /**
+     * THE WEREWOLF BESTOWAL SEAM (1.4.23): the werewolf sibling of
+     * {@link #bestowVampire} — same refusal table, same costs (read from
+     * the werewolf namespace), the officiant standing as sire. ArgutusFaith
+     * may call this reflectively exactly as it calls bestowVampire.
+     */
+    public boolean bestowWerewolf(UUID recipient, UUID sire) {
+        return bestowSubrace(recipient, sire, Subrace.WEREWOLF);
+    }
+
+    /**
+     * The subrace-parameterized bestowal (1.4.23): ONE seam behind both
+     * bestowVampire and bestowWerewolf, so the two curses can never drift
+     * apart. Refuses when the recipient already carries the TARGET curse,
+     * carries the OTHER curse (mutual exclusion), has no base race, has
+     * a turning in progress, is blessed, or the sire cannot pay — the
+     * pure SubraceLogic.bestowDecision. Vampire behaviour is identical
+     * to the pre-1.4.23 seam (same config keys, same grant door).
+     */
+    public boolean bestowSubrace(UUID recipient, UUID sire, Subrace target) {
+        if (recipient == null || sire == null || target == null) return false;
         ensureLoaded(recipient);
         Player sirePlayer = Bukkit.getPlayer(sire);
-        int cost = plugin.getConfig().getInt("subrace.turning.sire-hunger-cost", 4);
+        boolean werewolf = target == Subrace.WEREWOLF;
+        int cost = werewolf
+                ? plugin.getConfig().getInt("werewolf.turning.sire-hunger-cost", 4)
+                : plugin.getConfig().getInt("subrace.turning.sire-hunger-cost", 4);
         boolean sireCanPay = sirePlayer != null
                 && SubraceLogic.sireCanPay(sirePlayer.getFoodLevel(), cost);
         boolean blessed = plugin.getFaithHook().blessingBlocksTurning(recipient);
-        if (SubraceLogic.bestowalDecision(isVampire(recipient), getRace(recipient) != null,
-                pendingTurnings.containsKey(recipient), blessed, sireCanPay)
+        Subrace carried = getSubrace(recipient);
+        if (SubraceLogic.bestowDecision(carried == target, carried != null && carried != target,
+                getRace(recipient) != null, pendingTurnings.containsKey(recipient), blessed, sireCanPay)
                 != SubraceLogic.BestowalDecision.GRANT) {
             return false;
         }
         sirePlayer.setFoodLevel(SubraceLogic.foodAfterTurningCost(sirePlayer.getFoodLevel(), cost));
         stampSireCooldown(sire);
-        return grantSubrace(recipient, Subrace.VAMPIRE, SubraceLogic.GrantSource.BESTOWAL, sire);
+        return grantSubrace(recipient, target, SubraceLogic.GrantSource.BESTOWAL, sire);
     }
 
     /**
@@ -883,9 +1064,51 @@ public class RaceManager {
      * cured inside its onset window never completes. Returns false when
      * the player carries neither the subrace nor an onset.
      */
+    /**
+     * Removes the WEREWOLF subrace (1.4.23): the mirror of
+     * {@link #cureVampire} — the pack is dismissed, the forced state
+     * clears, the base race's signature active returns with the slot,
+     * and the sire line keeps the record (cured is a status, not an
+     * erasure). Also clears a werewolf onset in progress. Returns false
+     * when the player carries neither the subrace nor a werewolf onset.
+     */
+    public boolean cureWerewolf(UUID uuid) {
+        ensureLoaded(uuid);
+        OnsetState onset = onsets.get(uuid);
+        boolean hadWerewolfOnset = onset != null && onset.subraceOrVampire() == Subrace.WEREWOLF;
+        if (hadWerewolfOnset) { onsets.remove(uuid); exposures.remove(uuid); touch(uuid); }
+        if (subraces.get(uuid) != Subrace.WEREWOLF) {
+            if (hadWerewolfOnset) { save(); return true; }
+            return false;
+        }
+        touch(uuid);
+        subraces.remove(uuid);
+        werewolfSince.remove(uuid);
+        wolfForced.remove(uuid);
+        LineageEntry entry = lineage.get(uuid);
+        if (entry != null) entry.cured = true;
+        plugin.getSpellManager().releasePack(uuid);
+        save();
+        Player online = Bukkit.getPlayer(uuid);
+        if (online != null) {
+            clearManagedEffects(online);
+            applyAttributes(online);
+            updateTabPrefix(online);
+        }
+        return true;
+    }
+
+    /** Cures whichever curse the player carries (the /race cure route, 1.4.23): vampire first, then werewolf. */
+    public boolean cureSubrace(UUID uuid) {
+        if (uuid == null) return false;
+        return cureVampire(uuid) || cureWerewolf(uuid);
+    }
+
     public boolean cureVampire(UUID uuid) {
         ensureLoaded(uuid);
-        boolean hadOnset = onsets.remove(uuid) != null;
+        OnsetState onsetNow = onsets.get(uuid);
+        boolean hadOnset = onsetNow != null && onsetNow.subraceOrVampire() == Subrace.VAMPIRE
+                && onsets.remove(uuid) != null;
         if (hadOnset) { exposures.remove(uuid); touch(uuid); }
         if (subraces.get(uuid) != Subrace.VAMPIRE) {
             if (hadOnset) { save(); return true; }
@@ -916,7 +1139,15 @@ public class RaceManager {
     public boolean hasVampireHistory(UUID uuid) {
         if (uuid == null) return false;
         ensureLoaded(uuid);
-        return vampireHistory.contains(uuid) || lineage.containsKey(uuid);
+        return vampireHistory.contains(uuid)
+                || (lineage.containsKey(uuid) && !werewolfHistory.contains(uuid));
+    }
+
+    /** Ever carried the WEREWOLF subrace (1.4.23). */
+    public boolean hasWerewolfHistory(UUID uuid) {
+        if (uuid == null) return false;
+        ensureLoaded(uuid);
+        return werewolfHistory.contains(uuid);
     }
 
     /**
@@ -973,6 +1204,40 @@ public class RaceManager {
         if (entry != null && entry.cured) { entry.cured = false; touch(uuid); save(); }
         relapseStages.remove(uuid);
         return true;
+    }
+
+    /**
+     * FULL RELAPSE restore for the WEREWOLF (1.4.23, Faith cure seam):
+     * the exact mirror of {@link #restoreVampire} — restores WEREWOLF
+     * through the one grant door, source RELAPSE, when the player has
+     * werewolf history; idempotent for a current carrier; refuses
+     * cleanly for the never-turned. ArgutusFaith calls this (or
+     * {@link #restoreSubrace}) reflectively at its stage-4 equivalent.
+     */
+    public boolean restoreWerewolf(UUID uuid) {
+        if (uuid == null) return false;
+        switch (SubraceLogic.restoreDecision(isWerewolf(uuid), hasWerewolfHistory(uuid))) {
+            case ALREADY_VAMPIRE -> { return true; }
+            case NO_HISTORY -> { return false; }
+            case RESTORE -> { }
+        }
+        if (!grantSubrace(uuid, Subrace.WEREWOLF, SubraceLogic.GrantSource.RELAPSE, null)) return false;
+        LineageEntry entry = lineage.get(uuid);
+        if (entry != null && entry.cured) { entry.cured = false; touch(uuid); save(); }
+        return true;
+    }
+
+    /**
+     * THE generic restore seam (1.4.23): restores the NAMED subrace
+     * ("VAMPIRE"/"WEREWOLF", case-insensitive) through its mirror
+     * restore — Faith's generalized cure tries restoreSubrace first,
+     * then the per-subrace restoreVampire/restoreWerewolf fallbacks.
+     * Unknown names refuse cleanly.
+     */
+    public boolean restoreSubrace(UUID uuid, String subraceName) {
+        Subrace sub = Subrace.fromName(subraceName);
+        if (sub == null || uuid == null) return false;
+        return sub == Subrace.WEREWOLF ? restoreWerewolf(uuid) : restoreVampire(uuid);
     }
 
     /** Faith's current relapse stage for this player, as last polled (0 = none / not relapsing). */
@@ -1052,7 +1317,13 @@ public class RaceManager {
      * THIS offer, not merely to its sire (1.4.11, NEW-1).
      */
     public TurningOffer createOffer(UUID target, UUID sire, long expiresAt) {
-        TurningOffer offer = new TurningOffer(sire, expiresAt, ++offerSequence);
+        return createOffer(target, sire, expiresAt, Subrace.VAMPIRE);
+    }
+
+    /** The two-curse offer (1.4.23): the offer carries the SIRE's curse — accepting turns the target to that subrace. */
+    public TurningOffer createOffer(UUID target, UUID sire, long expiresAt, Subrace subrace) {
+        TurningOffer offer = new TurningOffer(sire, expiresAt, ++offerSequence,
+                subrace == null ? Subrace.VAMPIRE : subrace);
         offers.put(target, offer);
         return offer;
     }
@@ -1085,8 +1356,14 @@ public class RaceManager {
     }
 
     public void beginTurning(UUID target, UUID sire, long completesAt) {
+        beginTurning(target, sire, completesAt, Subrace.VAMPIRE);
+    }
+
+    /** The two-curse turning (1.4.23): the pending turning carries the sire's curse to completion. */
+    public void beginTurning(UUID target, UUID sire, long completesAt, Subrace subrace) {
         ensureLoaded(target);
-        pendingTurnings.put(target, new PendingTurning(sire, completesAt));
+        pendingTurnings.put(target, new PendingTurning(sire, completesAt,
+                subrace == null ? Subrace.VAMPIRE : subrace));
         touch(target);
         save();
     }
@@ -1106,7 +1383,7 @@ public class RaceManager {
             if (SubraceLogic.turningComplete(now, e.getValue().completesAt())) {
                 pendingTurnings.remove(e.getKey());
                 touch(e.getKey());
-                if (grantSubrace(e.getKey(), Subrace.VAMPIRE,
+                if (grantSubrace(e.getKey(), e.getValue().subraceOrVampire(),
                         SubraceLogic.GrantSource.TURNING, e.getValue().sire())) {
                     done.add(e.getKey());
                 }
@@ -1129,11 +1406,31 @@ public class RaceManager {
         return Math.max(1L, plugin.getConfig().getLong("subrace.onset-stage-days", 1L)) * 86_400_000L;
     }
 
+    /** Onset tuning for one curse (1.4.23): werewolf onsets read the werewolf namespace, vampire onsets the subrace namespace. */
+    public int onsetStagesCfg(Subrace subrace) {
+        return subrace == Subrace.WEREWOLF
+                ? Math.max(1, plugin.getConfig().getInt("werewolf.onset-stages", 3))
+                : onsetStagesCfg();
+    }
+
+    public long onsetStageMillisCfg(Subrace subrace) {
+        return subrace == Subrace.WEREWOLF
+                ? Math.max(1L, plugin.getConfig().getLong("werewolf.onset-stage-days", 1L)) * 86_400_000L
+                : onsetStageMillisCfg();
+    }
+
     /** Prior feedings this victim suffered inside the rolling window (BEFORE the next one). */
     public int exposureCount(UUID victim) {
         ensureLoaded(victim);
         return SubraceLogic.countFeedingsInWindow(exposures.get(victim),
                 System.currentTimeMillis(), accidentalWindowMillis());
+    }
+
+    /** Prior exposure stamps inside an arbitrary window (1.4.23: the werewolf accident reads its own window over the shared stamps). */
+    public int exposureCountInWindow(UUID victim, long windowMillis) {
+        ensureLoaded(victim);
+        return SubraceLogic.countFeedingsInWindow(exposures.get(victim),
+                System.currentTimeMillis(), windowMillis);
     }
 
     public int citizenExposureCount(UUID citizenId) {
@@ -1166,17 +1463,28 @@ public class RaceManager {
 
     /** Begins a staged accidental onset (no-op if already vampire / already in onset). */
     public boolean beginOnset(UUID victim, UUID sire) {
-        if (isVampire(victim) || onsets.containsKey(victim)) return false;
-        onsets.put(victim, new OnsetState(sire, System.currentTimeMillis()));
+        return beginOnset(victim, sire, Subrace.VAMPIRE);
+    }
+
+    /** The two-curse onset (1.4.23): no-op if the victim already carries ANY curse or an onset already runs. */
+    public boolean beginOnset(UUID victim, UUID sire, Subrace subrace) {
+        if (carriesSubrace(victim) || onsets.containsKey(victim)) return false;
+        onsets.put(victim, new OnsetState(sire, System.currentTimeMillis(),
+                subrace == null ? Subrace.VAMPIRE : subrace));
         touch(victim);
         save();
         return true;
     }
 
     public boolean beginCitizenOnset(UUID citizenId, UUID sire) {
+        return beginCitizenOnset(citizenId, sire, Subrace.VAMPIRE);
+    }
+
+    public boolean beginCitizenOnset(UUID citizenId, UUID sire, Subrace subrace) {
         ensureCitizenLoaded(citizenId);
         if (citizenOnsets.containsKey(citizenId)) return false;
-        citizenOnsets.put(citizenId, new OnsetState(sire, System.currentTimeMillis()));
+        citizenOnsets.put(citizenId, new OnsetState(sire, System.currentTimeMillis(),
+                subrace == null ? Subrace.VAMPIRE : subrace));
         // 1.4.17: the sire is RETAINED as the citizen's lineage sire from
         // the start, so their sire line survives the onset's completion.
         if (sire != null) citizenLineage.put(citizenId, sire);
@@ -1193,7 +1501,7 @@ public class RaceManager {
         OnsetState o = onsets.get(uuid);
         if (o == null) return -1;
         return SubraceLogic.onsetStage(o.startedAt(), System.currentTimeMillis(),
-                onsetStagesCfg(), onsetStageMillisCfg());
+                onsetStagesCfg(o.subraceOrVampire()), onsetStageMillisCfg(o.subraceOrVampire()));
     }
 
     /** Death during onset cancels it: turning requires surviving (Door 3 survival rule). */
@@ -1216,11 +1524,13 @@ public class RaceManager {
         long now = System.currentTimeMillis();
         List<UUID> done = new ArrayList<>();
         for (Map.Entry<UUID, OnsetState> e : new ArrayList<>(onsets.entrySet())) {
-            if (SubraceLogic.onsetComplete(e.getValue().startedAt(), now, onsetStagesCfg(), onsetStageMillisCfg())) {
+            Subrace sub = e.getValue().subraceOrVampire();
+            if (SubraceLogic.onsetComplete(e.getValue().startedAt(), now,
+                    onsetStagesCfg(sub), onsetStageMillisCfg(sub))) {
                 onsets.remove(e.getKey());
                 exposures.remove(e.getKey());
                 touch(e.getKey());
-                if (grantSubrace(e.getKey(), Subrace.VAMPIRE,
+                if (grantSubrace(e.getKey(), sub,
                         SubraceLogic.GrantSource.ACCIDENTAL_FEEDING, e.getValue().sire(), true)) {
                     done.add(e.getKey());
                 }
@@ -1234,7 +1544,9 @@ public class RaceManager {
         long now = System.currentTimeMillis();
         List<Map.Entry<UUID, OnsetState>> due = new ArrayList<>();
         for (Map.Entry<UUID, OnsetState> e : citizenOnsets.entrySet()) {
-            if (SubraceLogic.onsetComplete(e.getValue().startedAt(), now, onsetStagesCfg(), onsetStageMillisCfg())) {
+            Subrace sub = e.getValue().subraceOrVampire();
+            if (SubraceLogic.onsetComplete(e.getValue().startedAt(), now,
+                    onsetStagesCfg(sub), onsetStageMillisCfg(sub))) {
                 due.add(Map.entry(e.getKey(), e.getValue()));
             }
         }
@@ -1304,7 +1616,7 @@ public class RaceManager {
     public MorphForm formOf(UUID uuid) {
         if (uuid == null) return null;
         ensureLoaded(uuid);
-        return MorphForm.forIdentity(races.get(uuid), isVampire(uuid));
+        return MorphForm.forIdentity(races.get(uuid), getSubrace(uuid));
     }
 
     /**
@@ -1317,16 +1629,17 @@ public class RaceManager {
      */
     public MorphForm formOfStored(UUID uuid) {
         if (uuid == null) return null;
-        MorphForm form = MorphForm.forIdentity(raceStored(uuid), isVampireStored(uuid));
+        MorphForm form = MorphForm.forIdentity(raceStored(uuid), isVampireStored(uuid), isWerewolfStored(uuid));
         return form != null ? form : citizenFormOf(uuid);
     }
 
-    /** A citizen's shape from their NPCs record (race + Vampire subrace), or null when unreadable. */
+    /** A citizen's shape from their NPCs record (race + carried subrace), or null when unreadable. */
     public MorphForm citizenFormOf(UUID citizenId) {
         if (citizenId == null) return null;
         NpcsHook.CitizenInfo info = plugin.getNpcsHook().citizen(citizenId);
         if (info == null) return null;
-        return MorphForm.forIdentity(Race.fromName(info.race()), info.alreadyVampire());
+        return MorphForm.forIdentity(Race.fromName(info.race()),
+                info.alreadyVampire(), info.alreadyWerewolf());
     }
 
     private Race raceStored(UUID uuid) {
@@ -1481,11 +1794,11 @@ public class RaceManager {
         return grants == null ? null : grants.get(form);
     }
 
-    /** Per-form access: a held grant, or — the bat only — the live sire line. */
+    /** Per-form access: a held grant, the bat by live sire line, or the wolf by the carried curse itself. */
     public boolean formAccessible(UUID uuid, MorphForm form) {
         if (uuid == null || form == null) return false;
         return MorphLogic.formAccessible(hasFormStored(uuid, form), form,
-                isVampireStored(uuid), sireLineHolds(uuid));
+                isVampireStored(uuid), sireLineHolds(uuid), isWerewolfStored(uuid));
     }
 
     /** The base race's own form (a vampire's SECOND native form; the bat is separate). */
@@ -1501,6 +1814,7 @@ public class RaceManager {
         if (uuid == null) return null;
         ensureLoaded(uuid);
         return MorphLogic.defaultFormPick(isVampireStored(uuid), formAccessible(uuid, MorphForm.BAT),
+                isWerewolfStored(uuid),
                 morphLastForms.get(uuid), formsHeld(uuid), baseFormOf(uuid));
     }
 
@@ -1592,7 +1906,8 @@ public class RaceManager {
      */
     public boolean grantMorphUnlock(UUID uuid, String source) {
         if (uuid == null) return false;
-        MorphForm form = isVampireStored(uuid) ? MorphForm.BAT : baseFormOf(uuid);
+        MorphForm form = isVampireStored(uuid) ? MorphForm.BAT
+                : isWerewolfStored(uuid) ? MorphForm.WOLF : baseFormOf(uuid);
         return form != null && grantForm(uuid, form, source);
     }
 
@@ -1628,6 +1943,21 @@ public class RaceManager {
     }
 
     /**
+     * CHANNEL 1 — MANIFESTATION, the wolf: the werewolf turning roll,
+     * its own one-roll-ever, INDEPENDENT of the base and bat rolls
+     * (third salt — a character can be born with any combination).
+     */
+    public boolean rollWolfManifestation(UUID uuid) {
+        if (uuid == null || morphWolfRolled.contains(uuid)) return false;
+        morphWolfRolled.add(uuid);
+        boolean hit = MorphLogic.manifestsWolf(uuid,
+                plugin.getConfig().getDouble("morph.manifestation-chance", 0.07));
+        if (hit) grantForm(uuid, MorphForm.WOLF, "MANIFESTATION");
+        touch(uuid);
+        return hit;
+    }
+
+    /**
      * Per-record morph settling at load: (a) TYLER'S GRANT — settled
      * law (channel 5): the BAT outright, as a data fact in his record;
      * (b) the first-login rolls for existing characters — the base
@@ -1651,6 +1981,10 @@ public class RaceManager {
         }
         if (!morphBatRolled.contains(uuid) && isVampire(uuid)) {
             rollBatManifestation(uuid);
+            changed = true;
+        }
+        if (!morphWolfRolled.contains(uuid) && isWerewolf(uuid)) {
+            rollWolfManifestation(uuid);
             changed = true;
         }
         if (changed) {
@@ -1958,10 +2292,14 @@ public class RaceManager {
         return form == null ? null : form.name();
     }
 
-    /** The guard read: a morphed player whose shape is a hostile presence (Blaze/Hoglin). */
+    /**
+     * The guard read: a morphed player whose shape is a hostile presence
+     * (Blaze/Hoglin/Skeleton — plus, 1.4.23, a full-moon FORCED wolf:
+     * the same seam, gated on the forced state).
+     */
     public boolean morphReadsHostile(UUID uuid) {
         MorphManager mm = plugin.getMorphManager();
-        return mm != null && MorphLogic.readsHostile(mm.activeForm(uuid));
+        return mm != null && MorphLogic.readsHostile(mm.activeForm(uuid), isWolfForced(uuid));
     }
 
     // ------------------------------------------------------------- attributes

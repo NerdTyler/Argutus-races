@@ -82,7 +82,7 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
                 .append(Component.text(" - open the race picker (GUI; once settled it takes you to the hub instead)", NamedTextColor.GRAY)));
         sender.sendMessage(Component.text("/race hub", NamedTextColor.YELLOW)
                 .append(Component.text(" - the race hub GUI: identity, perks, cast, cure, lineage, turning, the rite — your home screen", NamedTextColor.GRAY)));
-        sender.sendMessage(Component.text("/race select <race> [vampire]", NamedTextColor.YELLOW)
+        sender.sendMessage(Component.text("/race select <race> [vampire|werewolf]", NamedTextColor.YELLOW)
                 .append(Component.text(" - stage a race choice; /race confirm applies it", NamedTextColor.GRAY)));
         sender.sendMessage(Component.text("/race perks", NamedTextColor.YELLOW)
                 .append(Component.text(" - your race's traits (incl. subrace)", NamedTextColor.GRAY)));
@@ -140,24 +140,26 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
             return true;
         }
         if (args.length < 2) {
-            player.sendMessage(Component.text("Usage: /race select <race> [vampire]", NamedTextColor.YELLOW));
+            player.sendMessage(Component.text("Usage: /race select <race> [vampire|werewolf]", NamedTextColor.YELLOW));
             return true;
         }
-        if (args[1].equalsIgnoreCase("vampire")) {
+        if (args[1].equalsIgnoreCase("vampire") || args[1].equalsIgnoreCase("werewolf")) {
+            Subrace named = Subrace.fromName(args[1]);
             player.sendMessage(Component.text(
-                    "Vampirism is a SUBRACE, not a race. Pick the race underneath it: "
-                            + "/race select <race> vampire — or open /race menu and choose the Vampire entry.",
-                    NamedTextColor.DARK_RED));
+                    named.getDisplayName() + " is a SUBRACE, not a race. Pick the race underneath it: "
+                            + "/race select <race> " + args[1].toLowerCase(java.util.Locale.ROOT)
+                            + " — or open /race menu and choose the " + named.getDisplayName() + " entry.",
+                    named.getColor()));
             return true;
         }
         Race race = Race.fromName(args[1]);
-        if (race == null || race == Race.VAMPIRE) {
+        if (race == null || race == Race.VAMPIRE || race == Race.WEREWOLF) {
             player.sendMessage(Component.text("Unknown race. Try /race menu to see them all.", NamedTextColor.RED));
             return true;
         }
         Subrace subrace = null;
-        if (args.length >= 3 && args[2].equalsIgnoreCase("vampire")) {
-            subrace = Subrace.VAMPIRE;
+        if (args.length >= 3 && (args[2].equalsIgnoreCase("vampire") || args[2].equalsIgnoreCase("werewolf"))) {
+            subrace = Subrace.fromName(args[2]);
         } else if (manager().hasPendingBaseChoice(player.getUniqueId())) {
             subrace = Subrace.VAMPIRE; // the carried subrace stays through the owed choice
         }
@@ -168,10 +170,14 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
                 NamedTextColor.GOLD));
         if (subrace != null) {
             // The override is stated BEFORE commitment (SPEC slot rule).
-            player.sendMessage(Component.text(
-                    "Carrying the Vampire subrace means Summon Thrall REPLACES " + race.getSpellName()
+            player.sendMessage(Component.text(subrace == Subrace.WEREWOLF
+                    ? "Carrying the Werewolf subrace means Pack Howl REPLACES " + race.getSpellName()
+                            + " in your signature slot, the moon strengthens you at night, meat is your "
+                            + "true diet, and on full-moon nights the wolf takes you until dawn. Only a "
+                            + "faith rite at a church can lift it."
+                    : "Carrying the Vampire subrace means Summon Thrall REPLACES " + race.getSpellName()
                             + " in your signature slot, the sun burns you, beds refuse you, and only a "
-                            + "faith rite at a church can lift it.", NamedTextColor.DARK_RED));
+                            + "faith rite at a church can lift it.", subrace.getColor()));
         }
         player.sendMessage(Component.text("Type /race confirm to lock it in (permanent).", NamedTextColor.YELLOW));
         return true;
@@ -425,16 +431,28 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
      * in the gate's own order (not a vampire first, then cooldown).
      */
     private boolean sireMayTurn(Player sire) {
-        boolean vampire = manager().isVampire(sire);
+        // 1.4.23: the gate is the CARRIER gate — a vampire OR a werewolf
+        // sire, of their own curse (RaceManager.carrierSireGateOpen is
+        // this same decision; the wording names both doors).
+        boolean carrier = manager().isVampire(sire) || manager().isWerewolf(sire);
         boolean onCooldown = manager().sireOnCooldown(sire.getUniqueId());
-        if (RaceManager.sireGateOpen(vampire, onCooldown)) return true;
-        if (!vampire) {
-            sire.sendMessage(Component.text("Only vampires can turn others.", NamedTextColor.RED));
+        if (RaceManager.sireGateOpen(carrier, onCooldown)) return true;
+        if (!carrier) {
+            sire.sendMessage(Component.text("Only vampires and werewolves can turn others.", NamedTextColor.RED));
         } else {
             sire.sendMessage(Component.text("Your blood is spent — you can offer a turning again in "
                     + manager().sireCooldownRemainingSeconds(sire.getUniqueId()) + "s.", NamedTextColor.GRAY));
         }
         return false;
+    }
+
+    /** The turning config root for a sire's curse (1.4.23): werewolf sires read the werewolf namespace. */
+    private String turningRoot(Player sire) {
+        return manager().isWerewolf(sire) ? "werewolf.turning" : "subrace.turning";
+    }
+
+    private String turningRoot(Subrace subrace) {
+        return subrace == Subrace.WEREWOLF ? "werewolf.turning" : "subrace.turning";
     }
 
     /**
@@ -474,18 +492,36 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
     }
 
     private boolean sireCanPayNow(Player sire) {
-        int cost = plugin.getConfig().getInt("subrace.turning.sire-hunger-cost", 4);
+        int cost = plugin.getConfig().getInt(turningRoot(sire) + ".sire-hunger-cost", 4);
+        return SubraceLogic.sireCanPay(sire.getFoodLevel(), cost);
+    }
+
+    private boolean sireCanPayNow(Player sire, Subrace subrace) {
+        int cost = plugin.getConfig().getInt(turningRoot(subrace) + ".sire-hunger-cost", 4);
         return SubraceLogic.sireCanPay(sire.getFoodLevel(), cost);
     }
 
     private boolean offerTurningToPlayer(Player sire, Player target) {
         var cfg = plugin.getConfig();
+        Subrace curse = manager().turningSubraceOf(sire.getUniqueId());
+        if (curse == null) curse = Subrace.VAMPIRE;
+        String root = turningRoot(curse);
         if (target.getUniqueId().equals(sire.getUniqueId())) {
             sire.sendMessage(Component.text("You cannot turn yourself.", NamedTextColor.RED));
             return true;
         }
-        if (manager().isVampire(target)) {
-            sire.sendMessage(Component.text(target.getName() + " already carries the Vampire subrace.",
+        // MUTUAL EXCLUSION (1.4.23): a carrier of the OTHER curse cannot
+        // be turned until cured — stated plainly, never silently refused.
+        Subrace targetCurse = manager().getSubrace(target.getUniqueId());
+        if (targetCurse == curse) {
+            sire.sendMessage(Component.text(target.getName() + " already carries the "
+                    + curse.getDisplayName() + " subrace.", NamedTextColor.GRAY));
+            return true;
+        }
+        if (targetCurse != null) {
+            sire.sendMessage(Component.text(target.getName() + " already carries the "
+                    + targetCurse.getDisplayName() + " curse — one curse at a time. "
+                    + "It must be cured before the " + curse.getDisplayName() + " turning can take hold.",
                     NamedTextColor.GRAY));
             return true;
         }
@@ -498,7 +534,7 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
             sire.sendMessage(Component.text(target.getName() + " is already turning.", NamedTextColor.GRAY));
             return true;
         }
-        double range = cfg.getDouble("subrace.turning.range", 6.0);
+        double range = cfg.getDouble(root + ".range", 6.0);
         if (!sire.getWorld().equals(target.getWorld())
                 || sire.getLocation().distance(target.getLocation()) > range) {
             sire.sendMessage(Component.text("You must be close to " + target.getName() + " to offer the turning.",
@@ -507,22 +543,23 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
         }
         if (!sireCanPayNow(sire)) {
             sire.sendMessage(Component.text("You are too hungry to sire — feed first. The turning costs "
-                    + cfg.getInt("subrace.turning.sire-hunger-cost", 4) + " hunger, paid on acceptance.",
+                    + cfg.getInt(root + ".sire-hunger-cost", 4) + " hunger, paid on acceptance.",
                     NamedTextColor.GRAY));
             return true;
         }
         long expiry = System.currentTimeMillis()
-                + cfg.getLong("subrace.turning.offer-expire-seconds", 60L) * 1000L;
+                + cfg.getLong(root + ".offer-expire-seconds", 60L) * 1000L;
         // 1.4.11 (NEW-1): the prompt is opened on the offer INSTANCE
         // createOffer installed, so its close-decline is bound to this
         // offer — a re-offer supersedes cleanly instead of being
-        // declined by the stale prompt it replaces.
-        RaceManager.TurningOffer offer = manager().createOffer(target.getUniqueId(), sire.getUniqueId(), expiry);
+        // declined by the stale prompt it replaces. 1.4.23: the offer
+        // carries the sire's curse, so acceptance turns to THAT subrace.
+        RaceManager.TurningOffer offer = manager().createOffer(target.getUniqueId(), sire.getUniqueId(), expiry, curse);
         plugin.getMenuManager().openTurningPrompt(target, offer);
         target.sendMessage(Component.text(sire.getName() + " offers you the turning. The prompt states what "
-                + "it costs you — /race accept or /race decline.", NamedTextColor.DARK_RED));
+                + "it costs you — /race accept or /race decline.", curse.getColor()));
         sire.sendMessage(Component.text("You offer " + target.getName() + " the turning. It is theirs to "
-                + "refuse — refusal is never punished.", NamedTextColor.DARK_RED));
+                + "refuse — refusal is never punished.", curse.getColor()));
         return true;
     }
 
@@ -535,7 +572,7 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
                     + "Name a player: /race turn <player>", NamedTextColor.GRAY));
             return true;
         }
-        double range = cfg.getDouble("subrace.turning.range", 6.0);
+        double range = cfg.getDouble(turningRoot(sire) + ".range", 6.0);
         RayTraceResult hit = sire.getWorld().rayTraceEntities(
                 sire.getEyeLocation(), sire.getEyeLocation().getDirection(), range,
                 e -> npcs.citizenIdOf(e) != null);
@@ -551,9 +588,16 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
             sire.sendMessage(Component.text("That is not a living citizen.", NamedTextColor.GRAY));
             return true;
         }
-        if (citizen.alreadyVampire()) {
-            sire.sendMessage(Component.text(citizen.name() + " already carries the Vampire subrace.",
-                    NamedTextColor.GRAY));
+        Subrace curse = manager().turningSubraceOf(sire.getUniqueId());
+        if (curse == null) curse = Subrace.VAMPIRE;
+        if (citizen.alreadyCarries(curse.name())) {
+            sire.sendMessage(Component.text(citizen.name() + " already carries the "
+                    + curse.getDisplayName() + " subrace.", NamedTextColor.GRAY));
+            return true;
+        }
+        if (citizen.subrace() != null && !citizen.subrace().isBlank()) {
+            sire.sendMessage(Component.text(citizen.name() + " already carries another curse — "
+                    + "one curse at a time; it must be cured first.", NamedTextColor.GRAY));
             return true;
         }
         if (!sireCanPayNow(sire)) {
@@ -567,7 +611,8 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
                 darkFaith, citizen.trait(), ThreadLocalRandom.current().nextDouble(),
                 cfg.getDouble("subrace.turning.citizen-refuse-cutoff", 0.45),
                 cfg.getDouble("subrace.turning.citizen-flee-cutoff", 0.75));
-        int cost = cfg.getInt("subrace.turning.sire-hunger-cost", 4);
+        int cost = cfg.getInt(turningRoot(curse) + ".sire-hunger-cost", 4);
+        final Subrace citizenCurse = curse;
         switch (disposition) {
             case ACCEPT -> {
                 // 1.4.6 (audit HIGH-1/HIGH-3 shape): the NPCs write is
@@ -575,7 +620,7 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
                 // NOTHING one-shot is consumed — no hunger cost, no sire
                 // cooldown — and the turning can simply be tried again
                 // once the hook is back, instead of dying silently.
-                if (!npcs.setCitizenSubrace(citizenId, Subrace.VAMPIRE.name())) {
+                if (!npcs.setCitizenSubrace(citizenId, citizenCurse.name())) {
                     sire.sendMessage(Component.text("The turning cannot take hold right now — "
                             + "the citizen's record is unreachable. Nothing was spent; try again shortly.",
                             NamedTextColor.GRAY));
@@ -584,10 +629,10 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
                 sire.setFoodLevel(SubraceLogic.foodAfterTurningCost(sire.getFoodLevel(), cost));
                 manager().stampSireCooldown(sire.getUniqueId());
                 sire.sendMessage(Component.text(citizen.name() + " accepts the gift. The turning is done — "
-                        + "they carry the Vampire subrace now.", NamedTextColor.DARK_RED));
+                        + "they carry the " + citizenCurse.getDisplayName() + " subrace now.", citizenCurse.getColor()));
                 plugin.getAnnalsHook().record("TURNING",
                         sire.getName() + " turned the citizen " + citizen.name() + " (" + citizen.race()
-                                + "), who now carries the Vampire subrace.");
+                                + "), who now carries the " + citizenCurse.getDisplayName() + " subrace.");
             }
             case REFUSE -> sire.sendMessage(Component.text(citizen.name()
                     + " refuses — flatly, and remembers the asking.", NamedTextColor.GRAY));
@@ -613,12 +658,22 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
             return true;
         }
         Player sire = Bukkit.getPlayer(offer.sire());
-        if (sire == null || !manager().isVampire(sire)) {
+        Subrace curse = offer.subraceOrVampire();
+        if (sire == null || manager().getSubrace(sire.getUniqueId()) != curse) {
             manager().clearOffer(target.getUniqueId());
             target.sendMessage(Component.text("The offer has lapsed.", NamedTextColor.GRAY));
             return true;
         }
-        if (!sireCanPayNow(sire)) {
+        // MUTUAL EXCLUSION at acceptance (1.4.23): a target who took the
+        // other curse since the offer cannot be turned until cured.
+        Subrace targetCurse = manager().getSubrace(target.getUniqueId());
+        if (targetCurse != null) {
+            manager().clearOffer(target.getUniqueId());
+            target.sendMessage(Component.text("You already carry the " + targetCurse.getDisplayName()
+                    + " curse — one curse at a time. The offer lapses.", NamedTextColor.GRAY));
+            return true;
+        }
+        if (!sireCanPayNow(sire, curse)) {
             manager().clearOffer(target.getUniqueId());
             target.sendMessage(Component.text("Your sire is too hungry to complete the turning — the offer lapses.",
                     NamedTextColor.GRAY));
@@ -626,17 +681,20 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
                     + "'s acceptance lapses. Feed first.", NamedTextColor.GRAY));
             return true;
         }
-        int cost = plugin.getConfig().getInt("subrace.turning.sire-hunger-cost", 4);
+        int cost = plugin.getConfig().getInt(turningRoot(curse) + ".sire-hunger-cost", 4);
         sire.setFoodLevel(SubraceLogic.foodAfterTurningCost(sire.getFoodLevel(), cost));
         manager().stampSireCooldown(sire.getUniqueId());
         long completesAt = SubraceLogic.turningCompletesAt(System.currentTimeMillis(),
-                plugin.getConfig().getLong("subrace.turning.period-minutes", 20L) * 60_000L);
-        manager().beginTurning(target.getUniqueId(), sire.getUniqueId(), completesAt);
+                plugin.getConfig().getLong(turningRoot(curse) + ".period-minutes", 20L) * 60_000L);
+        manager().beginTurning(target.getUniqueId(), sire.getUniqueId(), completesAt, curse);
         manager().clearOffer(target.getUniqueId());
-        target.sendMessage(Component.text("The turning begins. It takes hold when the period runs out — "
-                + "then the night is yours and the sun is not.", NamedTextColor.DARK_RED));
+        target.sendMessage(Component.text(curse == Subrace.WEREWOLF
+                ? "The turning begins. It takes hold when the period runs out — "
+                        + "then the moon is yours, and on full-moon nights the wolf takes you."
+                : "The turning begins. It takes hold when the period runs out — "
+                        + "then the night is yours and the sun is not.", curse.getColor()));
         sire.sendMessage(Component.text(target.getName() + " accepts. The turning is underway; "
-                + "your progeny rises when it completes.", NamedTextColor.DARK_RED));
+                + "your progeny rises when it completes.", curse.getColor()));
         return true;
     }
 
@@ -1482,13 +1540,15 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
                 sender.sendMessage(Component.text("Player not found: " + args[1], NamedTextColor.RED));
                 return true;
             }
-            if (manager().cureVampire(target.getUniqueId())) {
+            Subrace carried = manager().getSubrace(target.getUniqueId());
+            if (manager().cureSubrace(target.getUniqueId())) {
                 sender.sendMessage(Component.text("Admin cure: " + target.getName()
-                        + "'s Vampire subrace is lifted. Their base signature active returns.", NamedTextColor.GREEN));
-                target.sendMessage(Component.text("An admin has lifted your vampirism. Your base race's "
+                        + "'s " + (carried == null ? "" : carried.getDisplayName() + " ")
+                        + "subrace is lifted. Their base signature active returns.", NamedTextColor.GREEN));
+                target.sendMessage(Component.text("An admin has lifted your curse. Your base race's "
                         + "signature active returns to the slot.", NamedTextColor.GOLD));
             } else {
-                sender.sendMessage(Component.text(target.getName() + " does not carry the Vampire subrace.",
+                sender.sendMessage(Component.text(target.getName() + " does not carry a subrace.",
                         NamedTextColor.GRAY));
             }
             return true;
@@ -1497,8 +1557,8 @@ public class RaceCommand implements CommandExecutor, TabCompleter {
             sender.sendMessage(Component.text("Usage: /race cure <player> (admin)", NamedTextColor.YELLOW));
             return true;
         }
-        if (!manager().isVampire(player)) {
-            player.sendMessage(Component.text("You do not carry the Vampire subrace — there is nothing to cure.",
+        if (!manager().carriesSubrace(player.getUniqueId())) {
+            player.sendMessage(Component.text("You do not carry a subrace — there is nothing to cure.",
                     NamedTextColor.GRAY));
             return true;
         }

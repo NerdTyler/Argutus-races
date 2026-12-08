@@ -61,9 +61,17 @@ public class SpellManager implements Listener {
     private final Map<UUID, ThrallInfo> thralls = new HashMap<>();       // entity -> info
     private final Map<UUID, UUID> thrallByOwner = new HashMap<>();       // owner -> entity
 
+    // PACK HOWL (1.4.23): the werewolf's summoned wolves — the thrall
+    // lifecycle mirrored (one active pack per caster, recast replaces,
+    // 30s service, no loot/XP, never targets the caster).
+    private final NamespacedKey packOwnerKey;
+    private final Map<UUID, ThrallInfo> packWolves = new HashMap<>();    // entity -> info
+    private final Map<UUID, List<UUID>> packByOwner = new HashMap<>();   // owner -> entities
+
     public SpellManager(ArgutusRaces plugin) {
         this.plugin = plugin;
         this.thrallOwnerKey = new NamespacedKey(plugin, "thrall_owner");
+        this.packOwnerKey = new NamespacedKey(plugin, "pack_owner");
     }
 
     // -------------------------------------------------------------- casting
@@ -111,7 +119,8 @@ public class SpellManager implements Listener {
             return;
         }
         Race race = plugin.getRaceManager().getRace(player);
-        if (race == null && !plugin.getRaceManager().isVampire(player)) {
+        if (race == null && !plugin.getRaceManager().isVampire(player)
+                && !plugin.getRaceManager().isWerewolf(player)) {
             player.sendActionBar(Component.text(noRaceCastRefusal(), NamedTextColor.GOLD));
             return;
         }
@@ -140,6 +149,9 @@ public class SpellManager implements Listener {
 
     private long cooldownSeconds(Player player, Race race) {
         var cfg = plugin.getConfig();
+        if (plugin.getRaceManager().isWerewolf(player)) {
+            return cfg.getLong("werewolf.spell.cooldown-seconds", 90);
+        }
         if (plugin.getRaceManager().isVampire(player)) {
             return cfg.getLong("vampire.spell.cooldown-seconds", 90);
         }
@@ -148,6 +160,7 @@ public class SpellManager implements Listener {
             case ELF -> cfg.getLong("spells.elf.cooldown-seconds", 60);
             case DWARF -> cfg.getLong("spells.dwarf.cooldown-seconds", 90);
             case VAMPIRE -> cfg.getLong("vampire.spell.cooldown-seconds", 90);
+            case WEREWOLF -> cfg.getLong("werewolf.spell.cooldown-seconds", 90);
             case ORC -> cfg.getLong("spells.orc.cooldown-seconds", 90);
             case HALFLING -> cfg.getLong("spells.halfling.cooldown-seconds", 75);
             case TIEFLING -> cfg.getLong("spells.tiefling.cooldown-seconds", 75);
@@ -170,6 +183,12 @@ public class SpellManager implements Listener {
         // race's active (the subrace wins the slot while it is carried).
         if (plugin.getRaceManager().isVampire(player)) {
             spawnThrall(player);
+            return true;
+        }
+        // The werewolf's slot (1.4.23): Pack Howl, winner-take-all over
+        // the base race's active exactly as Thrall is for vampires.
+        if (plugin.getRaceManager().isWerewolf(player)) {
+            spawnPack(player);
             return true;
         }
         switch (race) {
@@ -203,6 +222,10 @@ public class SpellManager implements Listener {
             }
             case VAMPIRE -> {
                 spawnThrall(player);
+                return true;
+            }
+            case WEREWOLF -> {
+                spawnPack(player);
                 return true;
             }
             case ORC -> {
@@ -561,6 +584,136 @@ public class SpellManager implements Listener {
         }
     }
 
+    // ------------------------------------------------------------ pack howl
+
+    public boolean isPackWolf(Entity entity) {
+        return entity.getPersistentDataContainer().has(packOwnerKey, PersistentDataType.STRING)
+                || entity.getScoreboardTags().contains("argutus_pack_wolf");
+    }
+
+    public UUID getPackOwner(Entity entity) {
+        String raw = entity.getPersistentDataContainer().get(packOwnerKey, PersistentDataType.STRING);
+        if (raw == null) return null;
+        try {
+            return UUID.fromString(raw);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /** PACK HOWL: summon the pack — config-count wolves, 30s service, replacing any standing pack. */
+    private void spawnPack(Player werewolf) {
+        var cfg = plugin.getConfig();
+        releasePack(werewolf.getUniqueId()); // one active pack at a time; recast replaces
+        int count = Math.max(1, cfg.getInt("werewolf.spell.wolves", 2));
+        long durationMillis = cfg.getLong("werewolf.spell.duration-seconds", 30L) * 1000L;
+        List<UUID> mine = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            double angle = random.nextDouble() * Math.PI * 2;
+            Location spawnLoc = werewolf.getLocation().add(Math.cos(angle) * 1.5, 0.2, Math.sin(angle) * 1.5);
+            Entity entity = werewolf.getWorld().spawnEntity(spawnLoc, EntityType.WOLF);
+            if (!(entity instanceof org.bukkit.entity.Wolf wolf)) {
+                entity.remove();
+                continue;
+            }
+            wolf.setTamed(true);
+            wolf.setOwner(werewolf);
+            wolf.getPersistentDataContainer().set(packOwnerKey, PersistentDataType.STRING,
+                    werewolf.getUniqueId().toString());
+            wolf.addScoreboardTag("argutus_pack_wolf");
+            wolf.setRemoveWhenFarAway(false);
+            wolf.setCustomNameVisible(true);
+            wolf.customName(Component.text("Pack wolf of " + werewolf.getName(), NamedTextColor.GOLD));
+            packWolves.put(wolf.getUniqueId(),
+                    new ThrallInfo(werewolf.getUniqueId(), System.currentTimeMillis() + durationMillis));
+            mine.add(wolf.getUniqueId());
+            wolf.getWorld().spawnParticle(Particle.SMOKE, wolf.getLocation().add(0, 0.6, 0), 20, 0.3, 0.4, 0.3, 0.05);
+        }
+        if (!mine.isEmpty()) {
+            packByOwner.put(werewolf.getUniqueId(), mine);
+            werewolf.sendActionBar(Component.text("The pack answers your howl.", NamedTextColor.GOLD));
+            werewolf.getWorld().playSound(werewolf.getLocation(), Sound.ENTITY_WOLF_AMBIENT, 0.8f, 1.0f);
+        }
+    }
+
+    /** Engine tick: expire, clean up and re-target pack wolves (the thrall tick, mirrored). */
+    public void tickPack() {
+        if (packWolves.isEmpty()) return;
+        long now = System.currentTimeMillis();
+        List<UUID> dead = new ArrayList<>();
+        for (Map.Entry<UUID, ThrallInfo> entry : new ArrayList<>(packWolves.entrySet())) {
+            UUID entityId = entry.getKey();
+            ThrallInfo info = entry.getValue();
+            Entity entity = Bukkit.getEntity(entityId);
+            if (entity == null || entity.isDead() || now > info.expiry) {
+                if (entity != null && !entity.isDead()) {
+                    entity.getWorld().spawnParticle(Particle.SMOKE, entity.getLocation().add(0, 0.6, 0),
+                            16, 0.3, 0.4, 0.3, 0.05);
+                    entity.remove();
+                }
+                dead.add(entityId);
+                continue;
+            }
+            if (entity instanceof Mob mob) {
+                Player owner = Bukkit.getPlayer(info.owner);
+                LivingEntity target = mob.getTarget();
+                // A pack wolf NEVER targets its caster (WerewolfLogic's rule).
+                if (target != null && !WerewolfLogic.packTargetAllowed(
+                        target.getUniqueId().equals(info.owner))) {
+                    mob.setTarget(null);
+                    target = null;
+                }
+                if ((target == null || target.isDead()) && owner != null) {
+                    LivingEntity next = pickTarget(owner, mob);
+                    if (next != null && WerewolfLogic.packTargetAllowed(
+                            next.getUniqueId().equals(info.owner))) {
+                        mob.setTarget(next);
+                    }
+                }
+                if (owner != null && owner.getWorld().equals(mob.getWorld())
+                        && mob.getLocation().distanceSquared(owner.getLocation()) > 32 * 32) {
+                    mob.teleport(owner.getLocation().add(1.5, 0, 0));
+                }
+            }
+        }
+        for (UUID id : dead) {
+            ThrallInfo info = packWolves.remove(id);
+            if (info != null) {
+                List<UUID> mine = packByOwner.get(info.owner);
+                if (mine != null) {
+                    mine.remove(id);
+                    if (mine.isEmpty()) packByOwner.remove(info.owner);
+                }
+            }
+        }
+    }
+
+    public void unregisterPackWolf(Entity entity) {
+        ThrallInfo info = packWolves.remove(entity.getUniqueId());
+        if (info != null) {
+            List<UUID> mine = packByOwner.get(info.owner);
+            if (mine != null) {
+                mine.remove(entity.getUniqueId());
+                if (mine.isEmpty()) packByOwner.remove(info.owner);
+            }
+        }
+    }
+
+    /** Cure corollary (1.4.23): when the subrace lifts, Pack Howl goes with it — the pack is dismissed, never killed. */
+    public void releasePack(UUID owner) {
+        List<UUID> mine = packByOwner.remove(owner);
+        if (mine == null) return;
+        for (UUID entityId : mine) {
+            packWolves.remove(entityId);
+            Entity entity = Bukkit.getEntity(entityId);
+            if (entity != null && !entity.isDead()) {
+                entity.getWorld().spawnParticle(Particle.SMOKE, entity.getLocation().add(0, 0.6, 0),
+                        16, 0.3, 0.4, 0.3, 0.05);
+                entity.remove();
+            }
+        }
+    }
+
     public void removeAllThralls() {
         for (UUID id : new ArrayList<>(thralls.keySet())) {
             Entity entity = Bukkit.getEntity(id);
@@ -568,5 +721,11 @@ public class SpellManager implements Listener {
         }
         thralls.clear();
         thrallByOwner.clear();
+        for (UUID id : new ArrayList<>(packWolves.keySet())) {
+            Entity entity = Bukkit.getEntity(id);
+            if (entity != null) entity.remove();
+        }
+        packWolves.clear();
+        packByOwner.clear();
     }
 }

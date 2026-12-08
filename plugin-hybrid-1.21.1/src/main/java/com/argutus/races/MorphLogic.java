@@ -99,6 +99,31 @@ public final class MorphLogic {
     }
 
     /**
+     * Per-form access, two-curse shape (1.4.23): the wolf is the
+     * werewolf's by the curse itself — a carried WEREWOLF subrace IS
+     * the wolf's unlock (the full moon must always be able to force a
+     * shape the carrier holds), exactly as a stored grant would be.
+     */
+    public static boolean formAccessible(boolean storedGrant, MorphForm form, boolean vampire,
+                                         boolean sireLineHolds, boolean werewolf) {
+        return formAccessible(storedGrant, form, vampire, sireLineHolds)
+                || (form == MorphForm.WOLF && werewolf);
+    }
+
+    /**
+     * The manifestation roll for the wolf (1.4.23): independent of both
+     * the base roll and the bat roll — the same UUID salted a third way,
+     * so a character can be born with any combination of the three.
+     */
+    public static boolean manifestsWolf(UUID uuid, double chance) {
+        if (uuid == null) return false;
+        double c = Double.isNaN(chance) ? 0.0 : Math.max(0.0, Math.min(1.0, chance));
+        UUID salted = new UUID(uuid.getMostSignificantBits(),
+                uuid.getLeastSignificantBits() ^ 0x9E3779B97F4A7C15L);
+        return manifestationValue(salted) < c;
+    }
+
+    /**
      * THE DEFAULT-FORM RULE (Tyler's per-form design): plain /morph
      * takes — for a vampire, the BAT whenever it is accessible (stored
      * or sire-line); otherwise the last-used form if still held; else
@@ -117,6 +142,21 @@ public final class MorphLogic {
             }
         }
         return null;
+    }
+
+    /**
+     * The default-form rule with the werewolf (1.4.23): a werewolf's
+     * WOLF comes first, exactly as a vampire's BAT does — the curse's
+     * own shape is the default. (The curses are mutually exclusive, so
+     * the two first-rules never compete.) The wolf is accessible by the
+     * curse itself, so it needs no held-set membership to be picked.
+     */
+    public static MorphForm defaultFormPick(boolean vampire, boolean batAccessible,
+                                            boolean werewolf,
+                                            MorphForm lastUsed, java.util.Set<MorphForm> held,
+                                            MorphForm nativeForm) {
+        if (werewolf) return MorphForm.WOLF;
+        return defaultFormPick(vampire, batAccessible, lastUsed, held, nativeForm);
     }
 
     // ------------------------------------------------------------- combat
@@ -339,6 +379,18 @@ public final class MorphLogic {
     /** The guard read: shapes vanilla treats as a hostile presence (Blaze, Hoglin, Skeleton). */
     public static boolean readsHostile(MorphForm form) {
         return form != null && form.hostile();
+    }
+
+    /**
+     * The guard read with the werewolf's forced state (1.4.23): the
+     * wolf is a peaceful shape normally — guards read it as hostile
+     * ONLY while the full-moon forced state holds (the same decision
+     * seam the Blaze/Hoglin/Skeleton read flows through, gated on the
+     * forced flag). Every other form ignores the flag.
+     */
+    public static boolean readsHostile(MorphForm form, boolean wolfForced) {
+        if (form == MorphForm.WOLF) return WerewolfLogic.wolfReadsHostile(wolfForced);
+        return readsHostile(form);
     }
 
     /**

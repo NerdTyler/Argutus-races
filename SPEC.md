@@ -597,6 +597,94 @@ what Races itself carries of the package (Races 1.4.15):
   the ward does not mirror here, deliberately: Races keeps no ward
   state and no surface in this plugin reports it.
 
+
+## Subraces — the Werewolf overlay (Tyler 2026-12-08, Races 1.4.23)
+
+THE SECOND CURSE: WEREWOLF is the second value of the existing single
+SUBRACE field — the same one-slot mechanism the Vampire overlay
+introduced, never a second slot. The two curses are MUTUALLY
+EXCLUSIVE by construction: a carrier of one cannot be turned to the
+other (selection, consent turning, bestowal, accident — every door)
+until the standing curse is cured; curing strips WEREWOLF to the
+base race exactly as it strips VAMPIRE. There are NO bespoke
+variants for the werewolf: every base race composes with the generic
+overlay only (SubraceLogic.bespokeVariant returns none for WEREWOLF).
+SUBRACE UNITY applies unchanged: EFFECTIVE RACE = WEREWOLF while
+carried (RaceManager.getEffectiveRace returns the legacy WEREWOLF
+Race row, the enum name ArgutusFactions' composition/homeland hook
+reads — the row is never a standalone pick, exactly as VAMPIRE's).
+
+CONFLICT TABLE (per axis, no blanket rule — the Vampire table's shape):
+| Axis | Winner |
+|---|---|
+| Moon / night package | SUBRACE (werewolf package) |
+| Sleep (full-moon nights) | SUBRACE |
+| Diet (meat vs non-meat) | SUBRACE |
+| Signature active | SUBRACE (Pack Howl) |
+| Morph primary form | SUBRACE (Wolf) |
+| Everything else (size, craft/mining/flight axes, homeland affinity beyond the werewolf row) | HOST race |
+
+TRAIT PACKAGE:
+- At night: Strength I, Speed I, Night Vision. THE NETHER RULE,
+  mirrored: in the Nether the night package reads ALWAYS-ON.
+- Hunger drains FASTER at night: werewolf.night-hunger-drain-extra-
+  fraction (default 0.5 = +50%), the Nether included.
+- DIET: meat foods restore full hunger; non-meat restores
+  werewolf.food-nonmeat-effectiveness (default 0.5 — the vampire
+  normal-food rule, mirrored on the same consumption path).
+- NO sunlight damage. The sun is not the werewolf's enemy; the moon is.
+- MORPH: the werewolf's primary form is the WOLF (MorphForm WOLF,
+  appended last in the table) regardless of base race — the mirror of
+  vampire -> BAT. Form health 20 (tamed wolf), melee only (no
+  signature projectile), armor stow works form-generically. The wolf
+  is NOT hostile-read by default.
+- SIGNATURE ACTIVE — PACK HOWL: winner-take-all over the base race
+  active while WEREWOLF is carried (the Summon Thrall rule). Sneak +
+  right-click empty hand; summons 2 wolves fighting for the caster
+  for 30s; cooldown 90s; one active pack at a time (recast replaces);
+  wolves never target the caster and drop no loot/XP.
+
+THE FULL MOON (load-bearing): moon phase 0. At dusk on a full-moon
+night the werewolf is FORCED into wolf form: unmorph attempts are
+refused until dawn, sleep is refused that night (other nights sleep
+is normal), and guards read the forced wolf form as HOSTILE through
+the same hostile-read seam as Blaze/Hoglin/Skeleton, gated on the
+forced state. At dawn the forced FLAG clears; the form REMAINS until
+the player unmorphs voluntarily. Worlds without a sky/moon
+(Nether/End) NEVER force the transformation.
+
+ACQUISITION — the vampire's doors, mirrored:
+DOOR 1 — SELECTABLE: any base race may be picked WITH the Werewolf
+subrace (MenuManager WEREWOLF_SUBRACE pick mode, parallel to
+VAMPIRE_SUBRACE; /race select <race> werewolf). Generic overlay
+display only — no bespoke variants.
+DOOR 2 — TRANSMISSIBLE: consent turning by a werewolf sire (the
+offer carries the sire's OWN curse; proximity, consent prompt,
+turning period werewolf.turning.period-minutes, default 20 = the
+vampire's; sire lineage recorded in the same lineage store shape).
+Citizen turning follows the same disposition law.
+DOOR 3 — ACCIDENTAL SPREAD: a werewolf IN WOLF FORM dealing MELEE
+damage to a player accrues infection risk (werewolf.accidental-
+chance 0.02 + rolling-window accumulation, the Door-3 shape under
+the werewolf namespace); onset is the shared staged onset carrying
+WEREWOLF and completes like the vampire's.
+BESTOWAL: RaceManager.bestowWerewolf mirrors bestowVampire through
+the one subrace-parameterized seam (RaceManager.bestowSubrace); the
+refusal table gains the mutual-exclusion refusal (OTHER_CURSE).
+
+HOMELAND SYNERGY (cross-plugin seam, Factions 1.6.15): when a
+werewolf-effective member of a faction stands in that faction's own
+claimed land, the night hunger-drain PENALTY (the extra fraction
+only, never the base 1.0) is scaled by the homeland factor —
+Factions' HomelandSynergy.werewolfHungerFactor semantics mirrored
+in WerewolfLogic: strength ETHNOSTATE state-race member 1.0 /
+DOMINANT 0.5 / MELTING_POT 0.5, factor = 1 - strength x (1 - 0.5),
+so a werewolf ethnostate homeland at full strength HALVES the
+penalty (factor 0.5; x0.75 at 0.5 strength). Factions supplies
+effective-race identity + territory/membership only, read through
+Races' own FactionsHook; the passive is delivered entirely inside
+Races, as the vampire sunlight-at-home relief is designed to be.
+
 ## BESPOKE VARIANTS — combinations that don't stack, they're designed (Tyler 2026-11-27)
 
 The overlay model gains a BESPOKE VARIANT registry: combinations

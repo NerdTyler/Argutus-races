@@ -2,6 +2,7 @@ package com.argutus.races;
 
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
+import com.argutus.races.hook.FaithHook;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
@@ -55,43 +56,54 @@ public class EffectsEngine implements Runnable {
         for (UUID turned : manager.completeDueTurnings()) {
             Player target = Bukkit.getPlayer(turned);
             UUID sire = manager.sireOf(turned);
+            boolean wolf = manager.isWerewolf(turned);
             if (target != null) {
-                target.sendMessage(Component.text(
-                        "The turning takes hold. You are a vampire now — the night is yours, "
+                target.sendMessage(Component.text(wolf
+                        ? "The turning takes hold. You are a werewolf now — the moon is yours, "
+                                + "and on full-moon nights the wolf takes you. Only a faith rite at a church can lift it."
+                        : "The turning takes hold. You are a vampire now — the night is yours, "
                                 + "the sun is not. Only a faith rite at a church can lift it.",
-                        NamedTextColor.DARK_RED));
+                        wolf ? NamedTextColor.GOLD : NamedTextColor.DARK_RED));
             }
             if (sire != null) {
                 Player sirePlayer = Bukkit.getPlayer(sire);
                 if (sirePlayer != null) {
                     sirePlayer.sendMessage(Component.text(
-                            "Your progeny rises: the turning is complete.", NamedTextColor.DARK_RED));
+                            "Your progeny rises: the turning is complete.",
+                            wolf ? NamedTextColor.GOLD : NamedTextColor.DARK_RED));
                 }
                 plugin.getAnnalsHook().record("TURNING",
-                        nameOf(sire) + " turned " + nameOf(turned) + ", who now carries the Vampire subrace.");
+                        nameOf(sire) + " turned " + nameOf(turned) + ", who now carries the "
+                                + (wolf ? "Werewolf" : "Vampire") + " subrace.");
             }
         }
 
         // DOOR 3 staged onsets whose final stage has landed take hold now.
         for (UUID turned : manager.completeDueOnsets()) {
             Player target = Bukkit.getPlayer(turned);
+            boolean wolf = manager.isWerewolf(turned);
             if (target != null) {
-                target.sendMessage(Component.text(
-                        "The sickness completes its work. You are a vampire now — turned by "
+                target.sendMessage(Component.text(wolf
+                        ? "The fever completes its work. You are a werewolf now — turned by "
+                                + "accident, under a wolf's teeth. Only a faith rite at a church can lift it, "
+                                + "and that cure stays provisional until a confirmation pilgrimage seals it."
+                        : "The sickness completes its work. You are a vampire now — turned by "
                                 + "accident, at a feeding. Only a faith rite at a church can lift it, "
                                 + "and that cure stays provisional until a confirmation pilgrimage seals it.",
-                        NamedTextColor.DARK_RED));
+                        wolf ? NamedTextColor.GOLD : NamedTextColor.DARK_RED));
             }
             plugin.getAnnalsHook().record("ACCIDENTAL_TURNING",
-                    nameOf(turned) + " completed an accidental onset and now carries the Vampire "
-                            + "subrace (sire: " + nameOf(manager.sireOf(turned)) + ", ACCIDENTAL).");
+                    nameOf(turned) + " completed an accidental onset and now carries the "
+                            + (wolf ? "Werewolf" : "Vampire")
+                            + " subrace (sire: " + nameOf(manager.sireOf(turned)) + ", ACCIDENTAL).");
         }
-        // Citizen onsets: completion writes the subrace onto the NPCs record.
+        // Citizen onsets: completion writes the onset's subrace onto the NPCs record.
         for (var due : manager.dueCitizenOnsets()) {
-            if (plugin.getNpcsHook().setCitizenSubrace(due.getKey(), Subrace.VAMPIRE.name())) {
+            if (plugin.getNpcsHook().setCitizenSubrace(due.getKey(), due.getValue().subraceOrVampire().name())) {
                 manager.completeCitizenOnset(due.getKey());
                 plugin.getAnnalsHook().record("ACCIDENTAL_TURNING",
-                        "A citizen completed an accidental onset and now carries the Vampire subrace "
+                        "A citizen completed an accidental onset and now carries the "
+                                + due.getValue().subraceOrVampire().getDisplayName() + " subrace "
                                 + "(sire recorded, ACCIDENTAL).");
             }
         }
@@ -135,6 +147,18 @@ public class EffectsEngine implements Runnable {
                         desired.put(PotionEffectType.SPEED, 0);
                     }
                     handleVampireSun(player);
+                }
+                case WEREWOLF -> {
+                    // Legacy base-WEREWOLF record: the moon package runs
+                    // in its switch case, as the legacy VAMPIRE case does
+                    // (the subrace overlay below skips base rows). No sun.
+                    if (WorldState.isNight(player, plugin)
+                            || player.getWorld().getEnvironment() == org.bukkit.World.Environment.NETHER) {
+                        desired.put(PotionEffectType.STRENGTH, 0);
+                        desired.put(PotionEffectType.SPEED, 0);
+                        desired.put(PotionEffectType.NIGHT_VISION, 0);
+                    }
+                    handleFullMoon(player);
                 }
                 case ORC -> {
                     var max = player.getAttribute(org.bukkit.attribute.Attribute.GENERIC_MAX_HEALTH);
@@ -205,6 +229,18 @@ public class EffectsEngine implements Runnable {
             if (manager.isVampire(player) && race != Race.VAMPIRE) {
                 applyVampireOverlay(player, desired);
             }
+
+            // ------------------------------------------ werewolf subrace overlay
+            // The moon package layers ON TOP of the host race (SPEC
+            // conflict table, werewolf section): night senses and the
+            // night package are the subrace's; the Nether reads always-on
+            // exactly as it does for vampires. NO sunlight damage, ever.
+            if (manager.isWerewolf(player)) {
+                applyWerewolfOverlay(player, desired);
+                handleFullMoon(player);
+            } else if (race != Race.WEREWOLF) {
+                manager.setWolfForced(player.getUniqueId(), false);
+            }
             if (manager.isBloodDemon(player.getUniqueId())) {
                 handleWardMessaging(player);
             }
@@ -214,6 +250,57 @@ public class EffectsEngine implements Runnable {
 
         manager.cleanupProvoked();
         plugin.getSpellManager().tickThralls();
+        plugin.getSpellManager().tickPack();
+    }
+
+    /**
+     * The werewolf package over a host race (1.4.23): at night —
+     * Strength I, Speed I, Night Vision; in the Nether the package
+     * reads ALWAYS-ON (the vampire's Nether rule, mirrored). Hunger
+     * draining faster at night lives in RaceListener's drain table.
+     */
+    private void applyWerewolfOverlay(Player player, Map<PotionEffectType, Integer> desired) {
+        boolean nether = player.getWorld().getEnvironment() == org.bukkit.World.Environment.NETHER;
+        if (WerewolfLogic.nightPackageActive(WorldState.isNight(player, plugin), nether)) {
+            desired.put(PotionEffectType.STRENGTH, 0);
+            desired.put(PotionEffectType.SPEED, 0);
+            desired.put(PotionEffectType.NIGHT_VISION, 0);
+        }
+    }
+
+    /**
+     * THE FULL MOON (1.4.23, load-bearing): at dusk on a full-moon
+     * night the werewolf is FORCED into wolf form — the engine sets
+     * the forced flag (unmorph refused, guards read the wolf as
+     * hostile, sleep refused that night) and puts the shape on if it
+     * is not already worn. At dawn the flag clears; the FORM REMAINS
+     * until the player sheds it voluntarily (WerewolfLogic's dawn
+     * rule). Worlds without a sky (Nether/End) never force.
+     */
+    private void handleFullMoon(Player player) {
+        RaceManager manager = plugin.getRaceManager();
+        UUID uuid = player.getUniqueId();
+        org.bukkit.World world = player.getWorld();
+        boolean forcedNow = WerewolfLogic.forced(
+                WerewolfLogic.skyOf(world.getEnvironment().name()), world.getFullTime(),
+                plugin.getConfig().getLong("vampire.night-start", 13000L),
+                plugin.getConfig().getLong("vampire.night-end", 23000L));
+        boolean wasForced = manager.isWolfForced(uuid);
+        if (forcedNow && !wasForced) {
+            player.sendMessage(Component.text(
+                    "The full moon rises — the wolf takes you. You cannot shed the shape, "
+                            + "or sleep, until dawn.", NamedTextColor.GOLD));
+        }
+        if (!forcedNow && wasForced) {
+            player.sendMessage(Component.text(
+                    "Dawn breaks the moon's hold. The shape is yours to shed now.",
+                    NamedTextColor.GOLD));
+        }
+        manager.setWolfForced(uuid, forcedNow);
+        if (forcedNow && plugin.getMorphManager() != null
+                && plugin.getMorphManager().activeForm(uuid) != MorphForm.WOLF) {
+            plugin.getMorphManager().forceWolfForm(player);
+        }
     }
 
     /**
@@ -226,16 +313,23 @@ public class EffectsEngine implements Runnable {
     public void pollRelapse(Player player) {
         RaceManager manager = plugin.getRaceManager();
         UUID uuid = player.getUniqueId();
-        if (manager.isVampire(uuid)) { manager.updateRelapseStage(uuid, 0); return; }
+        if (manager.isVampire(uuid) || manager.isWerewolf(uuid)) { manager.updateRelapseStage(uuid, 0); return; }
         int stage = plugin.getFaithHook().relapseStageOf(uuid);
         if (stage < 0) { manager.updateRelapseStage(uuid, 0); return; }
         if (stage >= 4) {
-            if (manager.restoreVampire(uuid)) {
-                player.sendMessage(Component.text(
-                        "FULL RELAPSE \u2014 the vampirism has returned in full. Only a fresh faith cure starts over.",
+            // Faith 1.2.18 names the relapsing curse (WEREWOLF_AGAIN):
+            // restore THAT subrace through its mirror seam.
+            boolean wolfRelapse = "WEREWOLF".equals(FaithHook.fullRelapseSubrace(
+                    plugin.getFaithHook().cureStateOf(uuid)));
+            boolean restored = wolfRelapse ? manager.restoreWerewolf(uuid) : manager.restoreVampire(uuid);
+            if (restored) {
+                player.sendMessage(Component.text(wolfRelapse
+                        ? "FULL RELAPSE \u2014 the lycanthropy has returned in full. Only a fresh faith cure starts over."
+                        : "FULL RELAPSE \u2014 the vampirism has returned in full. Only a fresh faith cure starts over.",
                         NamedTextColor.DARK_RED));
                 plugin.getAnnalsHook().record("RELAPSE_RESTORE",
-                        nameOf(uuid) + " fully relapsed: the Vampire subrace was restored (RELAPSE).");
+                        nameOf(uuid) + " fully relapsed: the " + (wolfRelapse ? "Werewolf" : "Vampire")
+                                + " subrace was restored (RELAPSE).");
             }
             manager.updateRelapseStage(uuid, 0);
             return;
@@ -261,7 +355,10 @@ public class EffectsEngine implements Runnable {
                 desired.put(PotionEffectType.SPEED, 0);
             }
         }
-        if (manager.relapseSunAxis(uuid)) {
+        // The sun axis is the VAMPIRE's curse: a werewolf-only relapse
+        // never takes sunlight traits (werewolves take none, ever).
+        boolean wolfOnly = manager.hasWerewolfHistory(uuid) && !manager.hasVampireHistory(uuid);
+        if (manager.relapseSunAxis(uuid) && !wolfOnly) {
             if (manager.getRace(player) == Race.DEMON) handleBloodDemonSun(player);
             else handleVampireSun(player);
         }

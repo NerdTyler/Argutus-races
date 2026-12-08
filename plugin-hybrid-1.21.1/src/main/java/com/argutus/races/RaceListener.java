@@ -205,6 +205,18 @@ public class RaceListener implements Listener {
                 player.setFoodLevel(Math.max(0, oldLevel - whole));
                 manager().setDrainDebt(player.getUniqueId(), debt - whole);
             }
+        } else if (newLevel > oldLevel && manager().isWerewolf(player)) {
+            // WEREWOLF DIET (1.4.23): meat restores full hunger; non-meat
+            // restores the configured fraction (the vampire's normal-food
+            // rule, mirrored) — decided by WerewolfLogic on the item eaten.
+            if (event.getItem() != null) {
+                int gain = newLevel - oldLevel;
+                double eff = WerewolfLogic.foodEffectiveness(event.getItem().getType().name(),
+                        plugin.getConfig().getDouble("werewolf.food-nonmeat-effectiveness", 0.5));
+                if (eff < 1.0) {
+                    event.setFoodLevel(oldLevel + (int) Math.round(gain * eff));
+                }
+            }
         } else if (newLevel > oldLevel && (manager().isVampire(player) || manager().relapseFeeding(player.getUniqueId()))) {
             if (manager().isCursedTreant(player.getUniqueId())) {
                 // CURSED TREANT sheet: food is NOTHING — it isn't an animal
@@ -231,6 +243,33 @@ public class RaceListener implements Listener {
             if (player.getWorld().getEnvironment() == org.bukkit.World.Environment.NETHER) return 0.0;
             if (WorldState.isNight(player, plugin)) return 0.0;
             return cfg.getDouble("hunger.treant-dark-drain-multiplier", 2.0);
+        }
+        // WEREWOLF (1.4.23): hunger drains FASTER at night — the
+        // configured extra fraction over the plain rate (default +50%).
+        // The Nether reads as night for the whole moon package, drain
+        // included (WerewolfLogic.nightDrainMultiplier decides).
+        if (manager().isWerewolf(player)) {
+            boolean nether = player.getWorld().getEnvironment() == org.bukkit.World.Environment.NETHER;
+            boolean night = nether || WorldState.isNight(player, plugin);
+            // HOMELAND (1.4.23): in a werewolf homeland the PENALTY is
+            // scaled by the homeland factor (halved at full strength) —
+            // the vampire sunlight-at-home relief, mirrored.
+            double homeland = night ? manager().werewolfHomelandPenaltyFactor(player) : 1.0;
+            double mult = WerewolfLogic.nightDrainMultiplier(night,
+                    cfg.getDouble("werewolf.night-hunger-drain-extra-fraction", 0.5), homeland);
+            if (!night) {
+                // By day the base race's own drain table still applies.
+                return switch (race) {
+                    case HUMAN -> cfg.getDouble("hunger.human-drain-multiplier", 0.8);
+                    case ORC -> cfg.getDouble("hunger.orc-drain-multiplier", 1.3);
+                    case DWARF -> WorldState.inSurfaceDaylight(player)
+                            ? cfg.getDouble("hunger.dwarf-surface-drain-multiplier", 1.25) : 1.0;
+                    case TREANT -> WorldState.inDirectSunlight(player)
+                            ? 0.0 : cfg.getDouble("hunger.treant-dark-drain-multiplier", 2.0);
+                    default -> 1.0;
+                };
+            }
+            return mult;
         }
         // Any vampire (subrace or legacy base): no drain at night, and none
         // in the Nether (the night package reads always-on there).
@@ -326,6 +365,13 @@ public class RaceListener implements Listener {
     /** The one bed decision every sleep handler reads. */
     private SleepLogic.Decision bedDecision(Player player, World world) {
         var cfg = plugin.getConfig();
+        // WEREWOLF FULL-MOON LAW (1.4.23): sleep is refused on the
+        // forced nights only — read off the bed's own world clock (the
+        // moon lives in that world's sky; Nether/End have none).
+        boolean werewolfFullMoon = manager().isWerewolf(player) && WerewolfLogic.sleepRefused(true,
+                WerewolfLogic.skyOf(world.getEnvironment().name()), world.getFullTime(),
+                cfg.getLong("vampire.night-start", 13000L),
+                cfg.getLong("vampire.night-end", 23000L));
         return SleepLogic.decideBed(
                 cfg.getBoolean("sleep.nether-beds", true),
                 cfg.getBoolean("sleep.vampire-day-sleep", true),
@@ -333,7 +379,14 @@ public class RaceListener implements Listener {
                 manager().getRace(player),
                 netherSleepRaces(),
                 envOf(world),
-                overworldDay(player));
+                overworldDay(player),
+                werewolfFullMoon);
+    }
+
+    private void refuseWerewolfFullMoon(Player player) {
+        player.sendActionBar(Component.text(
+                "The full moon holds you — there is no sleep for the wolf tonight.",
+                NamedTextColor.GOLD));
     }
 
     private void refuseVampire(Player player) {
@@ -403,6 +456,7 @@ public class RaceListener implements Listener {
                     refuseVampire(player);
                 }
             }
+            case REFUSE_WEREWOLF_FULL_MOON -> refuseWerewolfFullMoon(player);
             default -> {
             }
         }
@@ -416,6 +470,10 @@ public class RaceListener implements Listener {
             case REFUSE_VAMPIRE -> {
                 event.setCancelled(true);
                 refuseVampire(player);
+            }
+            case REFUSE_WEREWOLF_FULL_MOON -> {
+                event.setCancelled(true);
+                refuseWerewolfFullMoon(player);
             }
             case FORCE_VAMPIRE_DAY_SLEEP, FORCE_NETHER_REST -> {
                 // Backstop: the interact door normally forces entry
@@ -634,6 +692,12 @@ public class RaceListener implements Listener {
         }
 
         if (melee) {
+            // WEREWOLF ACCIDENTAL SPREAD (1.4.23): a werewolf IN WOLF
+            // FORM landing a melee hit on a player accrues infection
+            // risk — the Door-3 shape under the werewolf namespace.
+            if (event.getEntity() instanceof Player wolfVictim) {
+                maybeWerewolfInfection(attacker, wolfVictim, true);
+            }
             // Lifesteal belongs to the vampire package (feeding axis): any
             // vampire, whatever the host race. Applied on final damage.
             if (manager().isVampire(attacker) || manager().relapseFeeding(attacker.getUniqueId())) {
@@ -895,6 +959,48 @@ public class RaceListener implements Listener {
     }
 
     /**
+     * WEREWOLF DOOR 3 (1.4.23): a werewolf in wolf form dealing melee
+     * damage to a player may turn them — no consent, no intent, and the
+     * attacker is never notified (the vampire accident's honesty rules,
+     * mirrored). The pure trigger/decision live in WerewolfLogic; the
+     * onset is the shared staged onset carrying WEREWOLF, so completion
+     * flips Subrace Unity exactly as a vampire accident does. A victim
+     * carrying EITHER curse never rolls (mutual exclusion); a live
+     * Faith blessing makes the chance 0, fail-closed as for vampires.
+     */
+    private void maybeWerewolfInfection(Player attacker, Player victim, boolean melee) {
+        RaceManager manager = manager();
+        boolean inWolfForm = plugin.getMorphManager() != null
+                && plugin.getMorphManager().activeForm(attacker.getUniqueId()) == MorphForm.WOLF;
+        if (!WerewolfLogic.infectionAccrues(manager.isWerewolf(attacker), inWolfForm, melee, true)) return;
+        if (victim.getUniqueId().equals(attacker.getUniqueId())) return;
+        var cfg = plugin.getConfig();
+        long now = System.currentTimeMillis();
+        boolean alreadyCursed = manager.carriesSubrace(victim.getUniqueId());
+        if (alreadyCursed || manager.onsetOf(victim.getUniqueId()) != null) {
+            manager.recordExposure(victim.getUniqueId(), now);
+            return;
+        }
+        int prior = manager.exposureCountInWindow(victim.getUniqueId(),
+                cfg.getLong("werewolf.accidental-window-days", 7L) * 86_400_000L);
+        boolean blessed = plugin.getFaithHook().blessingBlocksTurning(victim.getUniqueId());
+        boolean survived = SubraceLogic.victimSurvives(victim.isDead(), victim.getHealth());
+        boolean turns = WerewolfLogic.infectionTurnOccurs(random.nextDouble(),
+                cfg.getDouble("werewolf.accidental-chance", 0.02), prior,
+                cfg.getDouble("werewolf.accidental-accumulation-step", 0.5),
+                blessed, false, survived);
+        manager.recordExposure(victim.getUniqueId(), now);
+        if (turns && manager.beginOnset(victim.getUniqueId(), attacker.getUniqueId(), Subrace.WEREWOLF)) {
+            victim.sendMessage(Component.text(
+                    "A fever settles under your skin where the wolf's teeth were. "
+                            + "Something has taken root. (/race status)", NamedTextColor.GOLD));
+            plugin.getAnnalsHook().record("ACCIDENTAL_TURNING_ONSET",
+                    "An accidental werewolf infection took root in " + victim.getName()
+                            + " under a wolf's teeth (sire recorded, ACCIDENTAL).");
+        }
+    }
+
+    /**
      * Chorus-style short hop after drinking enderman blood: a handful of
      * random 2-4 block offsets, landing only on a safe spot (solid ground,
      * air at feet and head, no lava). No safe spot in the attempts = no hop.
@@ -1054,6 +1160,12 @@ public class RaceListener implements Listener {
             event.getDrops().clear();
             event.setDroppedExp(0);
             plugin.getSpellManager().unregisterThrall(event.getEntity());
+        }
+        // PACK HOWL (1.4.23): a summoned pack wolf drops no loot and no XP.
+        if (plugin.getSpellManager().isPackWolf(event.getEntity())) {
+            event.getDrops().clear();
+            event.setDroppedExp(0);
+            plugin.getSpellManager().unregisterPackWolf(event.getEntity());
         }
     }
 }

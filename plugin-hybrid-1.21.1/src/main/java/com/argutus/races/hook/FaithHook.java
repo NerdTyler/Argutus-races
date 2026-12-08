@@ -42,6 +42,23 @@ import java.util.logging.Logger;
  */
 public final class FaithHook {
 
+    /**
+     * A FULL-RELAPSE cure state (1.4.23, Faith 1.2.18 contract): Faith's
+     * cureStateOf returns "VAMPIRE_AGAIN" for a vampire relapse and
+     * "WEREWOLF_AGAIN" for a werewolf relapse — both read as stage 4
+     * (full relapse) on this side. Pure and static for unit tests.
+     */
+    public static boolean isFullRelapseState(String cureState) {
+        return "VAMPIRE_AGAIN".equals(cureState) || "WEREWOLF_AGAIN".equals(cureState);
+    }
+
+    /** Which curse a full-relapse cure state names ("VAMPIRE"/"WEREWOLF"), or null. */
+    public static String fullRelapseSubrace(String cureState) {
+        if ("VAMPIRE_AGAIN".equals(cureState)) return "VAMPIRE";
+        if ("WEREWOLF_AGAIN".equals(cureState)) return "WEREWOLF";
+        return null;
+    }
+
     /** Tri-state blessing read: the seam either answers, or it cannot. */
     public enum BlessingStatus { BLESSED, UNBLESSED, UNKNOWN }
 
@@ -333,7 +350,8 @@ public final class FaithHook {
 
     /**
      * Faith's current relapse stage (0..4) for the player, or -1 when the
-     * seam cannot be read (caller applies nothing). VAMPIRE_AGAIN reads 4
+     * seam cannot be read (caller applies nothing). VAMPIRE_AGAIN and
+     * WEREWOLF_AGAIN (Faith 1.2.18) both read 4
      * even if the record's stage read fails; a non-UNCONFIRMED cure state
      * reads 0.
      */
@@ -341,7 +359,7 @@ public final class FaithHook {
         if (subject == null || !resolve()) return -1;
         probeRelapseSeam();
         String cureState = cureStateOf(subject);
-        if ("VAMPIRE_AGAIN".equals(cureState)) return 4;
+        if (isFullRelapseState(cureState)) return 4;
         if (cureState != null && !"UNCONFIRMED".equals(cureState)) return 0;
         if (pilgrimStateMethod == null || stateRelapseStageMethod == null || managerMethod == null) {
             return cureState == null ? -1 : 0;

@@ -44,6 +44,12 @@ public final class NpcsHook {
         public boolean alive() { return !"DEAD".equals(state) && !"QUIT".equals(state); }
         public boolean isCitizen() { return "CITIZEN".equalsIgnoreCase(kind); }
         public boolean alreadyVampire() { return "VAMPIRE".equalsIgnoreCase(subrace); }
+        /** The werewolf sibling (1.4.23): the citizen subrace is a string on the NPCs record, read generically. */
+        public boolean alreadyWerewolf() { return "WEREWOLF".equalsIgnoreCase(subrace); }
+        /** Carries the named subrace (either curse), case-insensitive — the generic carrier read. */
+        public boolean alreadyCarries(String subraceName) {
+            return subraceName != null && subrace != null && subraceName.equalsIgnoreCase(subrace);
+        }
     }
 
     private final Logger logger;

@@ -158,6 +158,22 @@ public enum Race {
             new String[]{
                     "Flight is creative-style: double-tap jump to take off and land",
             }),
+    WEREWOLF("Werewolf", NamedTextColor.GOLD, Material.BONE, "Pack Howl",
+            "Summon 2 wolves to fight for you for 30s. (90s cooldown)",
+            new String[]{
+                    "At night: Strength I, Speed I, Night Vision",
+                    "Meat restores full hunger; the wolf shape is yours to take",
+                    "Pack Howl: 2 wolves fight for you for 30s",
+            },
+            new String[]{
+                    "Non-meat food restores half as much hunger",
+                    "Hunger drains 50% faster at night",
+                    "FULL MOON: forced into wolf form until dawn; no sleep that night",
+            },
+            "Moon-cursed hunter - the night strengthens it, and the full moon takes it",
+            new String[]{
+                    "Werewolf is a SUBRACE now - this row is the legacy/effective-race row only, never a standalone pick",
+            }),
     TREANT("Treant", NamedTextColor.DARK_GREEN, Material.OAK_SAPLING, "Bloom",
             "Heal allies within 6 blocks for 4 HP and bonemeal-burst crops/plants around you. (75s cooldown)",
             new String[]{
@@ -216,14 +232,16 @@ public enum Race {
     }
 
     /**
-     * The base races a player may pick. VAMPIRE is deliberately absent:
-     * since the subrace release, vampirism is a SUBRACE (see Subrace),
-     * never a standalone base-race pick.
+     * The base races a player may pick. VAMPIRE and WEREWOLF are
+     * deliberately absent: both are SUBRACES (see Subrace), never
+     * standalone base-race picks. Their rows exist so the effective
+     * race (Subrace Unity) has an enum name — the read ArgutusFactions'
+     * composition/homeland hook consumes.
      */
     public static java.util.List<Race> selectableBases() {
         java.util.List<Race> out = new java.util.ArrayList<>();
         for (Race r : values()) {
-            if (r != VAMPIRE) out.add(r);
+            if (r != VAMPIRE && r != WEREWOLF) out.add(r);
         }
         return out;
     }

@@ -177,6 +177,7 @@ public class MorphManager implements Listener, Runnable {
     public void toggleMorph(Player player) {
         UUID uuid = player.getUniqueId();
         if (isMorphed(uuid)) {
+            if (forcedWolfRefuses(player)) return;
             unmorph(player, true);
             return;
         }
@@ -199,10 +200,42 @@ public class MorphManager implements Listener, Runnable {
         morph(player, form);
     }
 
+    /**
+     * THE FULL-MOON REFUSAL (1.4.23): while the moon holds a werewolf
+     * in wolf form, a voluntary shed/switch is refused until dawn.
+     * Internal unmorphs (death, cure, form-pool break) do NOT pass
+     * through here — they call unmorph directly, and the engine
+     * re-forces the shape on its next tick while the moon still holds.
+     */
+    private boolean forcedWolfRefuses(Player player) {
+        UUID uuid = player.getUniqueId();
+        if (activeForm(uuid) == MorphForm.WOLF && manager().isWolfForced(uuid)) {
+            player.sendMessage(Component.text(
+                    "The full moon holds you in the wolf's shape — you cannot shed it until dawn.",
+                    NamedTextColor.GOLD));
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * The engine's forced entry (1.4.23): puts the WOLF shape on a
+     * werewolf the moon has claimed, switching out of any other shape.
+     * The curse itself is the unlock, so no accessibility check stands
+     * here — WerewolfLogic.forced is the gate, already decided.
+     */
+    public void forceWolfForm(Player player) {
+        UUID uuid = player.getUniqueId();
+        if (activeForm(uuid) == MorphForm.WOLF) return;
+        if (isMorphed(uuid)) unmorph(player, false, false);
+        morph(player, MorphForm.WOLF);
+    }
+
     /** /morph <form>: take a SPECIFIC earned form — or be told, per-form, why it is not yours. */
     public void toggleMorph(Player player, MorphForm form) {
         UUID uuid = player.getUniqueId();
         if (isMorphed(uuid)) {
+            if (forcedWolfRefuses(player)) return;
             if (activeForm(uuid) == form) {
                 unmorph(player, true);
             } else if (manager().canMorphForm(uuid, form)) {
@@ -823,6 +856,10 @@ public class MorphManager implements Listener, Runnable {
         if (killer == null || isMorphed(killer.getUniqueId())) return;
         if (AvenueLogic.hundredBonesKill(event.getEntityType().name())) {
             featAdd(killer, AvenueLogic.featFor(MorphForm.SKELETON), 1.0);
+        }
+        // THE LONG HUNT (1.4.23): prey felled in true shape earns the wolf.
+        if (AvenueLogic.longHuntKill(event.getEntityType().name())) {
+            featAdd(killer, AvenueLogic.featFor(MorphForm.WOLF), 1.0);
         }
     }
 

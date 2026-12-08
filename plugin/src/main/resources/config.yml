@@ -249,6 +249,50 @@ subrace:
   blessing-offering: 25
   blessing-days: 30
 
+# ---------------------------------------------------------------
+# WEREWOLF — the second subrace (1.4.23, Tyler 2026-12-08).
+# The werewolf curse rides over any base race in the SAME single
+# subrace slot as vampirism: the two curses are mutually exclusive,
+# and turning attempts against a carrier of the other curse fail
+# until it is cured. All werewolf tuning lives under this namespace.
+# ---------------------------------------------------------------
+werewolf:
+  # Hunger drains this much FASTER at night (fraction over the plain
+  # rate): 0.5 = +50% (the shipped default). The Nether reads as
+  # night for the whole moon package, this drain included. In a
+  # werewolf HOMELAND (own ethnostate faction + own land) the penalty
+  # is scaled by the homeland factor (halved at full strength) —
+  # Factions 1.6.15 HomelandSynergy.werewolfHungerFactor semantics.
+  night-hunger-drain-extra-fraction: 0.5
+  # Non-meat food restores this fraction of its hunger for a werewolf
+  # (meat always restores full) — the vampire normal-food rule.
+  food-nonmeat-effectiveness: 0.5
+  turning:
+    # Mirrors subrace.turning (the vampire's numbers) under the
+    # werewolf namespace: proximity, offer life, per-sire cooldown,
+    # the sire's hunger cost on acceptance, the turning period.
+    range: 6.0
+    offer-expire-seconds: 60
+    cooldown-seconds: 300
+    sire-hunger-cost: 4
+    period-minutes: 20
+    citizen-refuse-cutoff: 0.45
+    citizen-flee-cutoff: 0.75
+  # ACCIDENTAL SPREAD: a werewolf IN WOLF FORM dealing MELEE damage
+  # to a player accrues infection risk — the vampire Door-3 shape
+  # under the werewolf namespace (defaults mirror the vampire's).
+  accidental-chance: 0.02
+  accidental-window-days: 7
+  accidental-accumulation-step: 0.5
+  # STAGED ONSET for the accidental infection (mirrors the vampire's).
+  onset-stages: 3
+  onset-stage-days: 1
+  spell:
+    # PACK HOWL: the signature active while WEREWOLF is carried.
+    cooldown-seconds: 90
+    duration-seconds: 30
+    wolves: 2
+
 # BLOOD DEMON (Demon + Vampire bespoke variant): drinking blood
 # raises the blood-ward — water tolerance with a visible expiry.
 blood-demon:
@@ -308,6 +352,7 @@ morph:
     iron_golem: 1.5
     allay: 0.35
     horse: 0.9
+    wolf: 0.85
   beacons:
     # A player's personal master toggle for SEEING church beacons
     # starts here until they set their own (/morph beacons).
@@ -369,6 +414,7 @@ morph:
         kindred-song: 60
         the-long-road: 10000
         hundred-bones: 100
+        the-long-hunt: 100
     tournament-boon:
       enabled: true
     faction-honor:
@@ -389,6 +435,7 @@ morph:
         iron_golem: IRON_INGOT
         allay: AMETHYST_SHARD
         horse: GOLDEN_CARROT
+        wolf: BONE
       # Who drops which relic, at what chance. Deleting this whole
       # section restores the built-in defaults (each creature drops
       # its OWN relic, rarely). A row needs form + chance.

@@ -156,7 +156,9 @@ public final class AvenueLogic {
             new FeatDef(MorphForm.HORSE, "the-long-road", "The Long Road",
                     "Travel 10,000 blocks on foot.", 10000),
             new FeatDef(MorphForm.SKELETON, "hundred-bones", "The Hundred Bones",
-                    "Kill 100 skeletons.", 100));
+                    "Kill 100 skeletons.", 100),
+            new FeatDef(MorphForm.WOLF, "the-long-hunt", "The Long Hunt",
+                    "Kill 100 prey animals of the wild.", 100));
 
     public static FeatDef featFor(MorphForm form) {
         if (form == null) return null;
@@ -188,6 +190,15 @@ public final class AvenueLogic {
      * headless-testable; whether the kill was a PLAYER's to claim is
      * the caller's fact (the death event's killer).
      */
+    /** THE LONG HUNT (1.4.23): prey animals of the wild — the wolf feat's counted kills. */
+    public static boolean longHuntKill(String entityTypeName) {
+        if (entityTypeName == null) return false;
+        return switch (entityTypeName.trim().toUpperCase(java.util.Locale.ROOT)) {
+            case "COW", "PIG", "SHEEP", "CHICKEN", "RABBIT", "GOAT" -> true;
+            default -> false;
+        };
+    }
+
     public static boolean hundredBonesKill(String entityTypeName) {
         return "SKELETON".equalsIgnoreCase(entityTypeName)
                 || "WITHER_SKELETON".equalsIgnoreCase(entityTypeName);

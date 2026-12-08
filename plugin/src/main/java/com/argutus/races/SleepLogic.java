@@ -49,7 +49,9 @@ public final class SleepLogic {
         /** A vampire inside their window: force the sleep; completion runs to dusk. */
         FORCE_VAMPIRE_DAY_SLEEP,
         /** A Nether-eligible non-vampire: force the sleep; a rest, no clock moves. */
-        FORCE_NETHER_REST
+        FORCE_NETHER_REST,
+        /** A werewolf on a full-moon night: refused — the moon holds them (1.4.23). */
+        REFUSE_WEREWOLF_FULL_MOON
     }
 
     /** What should happen when vanilla's sleep machinery is about to skip time. */
@@ -104,6 +106,23 @@ public final class SleepLogic {
             return overworldDay ? Decision.FORCE_VAMPIRE_DAY_SLEEP : Decision.REFUSE_VAMPIRE;
         }
         return Decision.VANILLA; // THE_END / OTHER: vanilla behavior everywhere else
+    }
+
+    /**
+     * The bed decision with the werewolf's full-moon law (1.4.23): a
+     * werewolf on a full-moon night is refused in a sky world — the
+     * moon holds them in the wolf's shape and they do not sleep that
+     * night. Every other night (and every no-sky world, where
+     * {@code werewolfFullMoonNight} is always false) the decision is
+     * exactly the vampire-era one. The caller computes the full-moon
+     * flag through WerewolfLogic.sleepRefused on the bed's own world.
+     */
+    public static Decision decideBed(boolean netherEnabled, boolean vampireDaySleep,
+                                     boolean vampire, Race race, Set<Race> netherRaces,
+                                     Env env, boolean overworldDay,
+                                     boolean werewolfFullMoonNight) {
+        if (werewolfFullMoonNight && env == Env.NORMAL) return Decision.REFUSE_WEREWOLF_FULL_MOON;
+        return decideBed(netherEnabled, vampireDaySleep, vampire, race, netherRaces, env, overworldDay);
     }
 
     /**

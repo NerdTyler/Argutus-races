@@ -43,13 +43,19 @@ public class RaceStore {
         public boolean kit;
         public String subrace;
         public boolean vampireHistory;
+        public boolean werewolfHistory;
         public long vampireSince;
+        public long werewolfSince;
         public long wardUntil;
         public String turningSire;
         public long turningCompletes;
+        /** The subrace a pending turning grants on completion (1.4.23); null/absent = VAMPIRE (the pre-1.4.23 shape). */
+        public String turningSubrace;
         public boolean baseChoicePending;
         public String onsetSire;
         public long onsetStarted;
+        /** The subrace a staged onset grants on completion (1.4.23); null/absent = VAMPIRE. */
+        public String onsetSubrace;
         public List<Long> exposureTimes = new ArrayList<>();
         public boolean hasLineage;
         public String lineageSire;
@@ -74,6 +80,8 @@ public class RaceStore {
         public java.util.Map<String, String> morphForms = new java.util.LinkedHashMap<>();
         // The vampire turning roll is its own one-roll-ever flag.
         public boolean morphBatRolled;
+        // The werewolf turning roll is its own one-roll-ever flag (1.4.23).
+        public boolean morphWolfRolled;
         // Last form taken (the /morph default rule for non-vampires).
         public String morphLastForm;
         // Mentorship: when this teacher may teach again (epoch millis).
@@ -99,13 +107,13 @@ public class RaceStore {
 
         /** True when the record carries no state at all (a player who never interacted). */
         public boolean isEmpty() {
-            return race == null && !kit && subrace == null && !vampireHistory
-                    && vampireSince == 0 && wardUntil == 0
+            return race == null && !kit && subrace == null && !vampireHistory && !werewolfHistory
+                    && vampireSince == 0 && werewolfSince == 0 && wardUntil == 0
                     && turningSire == null && !baseChoicePending
                     && onsetSire == null && (exposureTimes == null || exposureTimes.isEmpty())
                     && !hasLineage
                     && !morphRolled && !morphUnlocked && !morphUsed && morphBeacons == null
-                    && morphForms.isEmpty() && !morphBatRolled && morphFeats.isEmpty()
+                    && morphForms.isEmpty() && !morphBatRolled && !morphWolfRolled && morphFeats.isEmpty()
                     && morphTeachReadyAt == 0 && morphPetitionAt == 0 && morphDebtUntil == 0
                     && !hasStowedArmor();
         }
@@ -115,6 +123,8 @@ public class RaceStore {
     public static final class CitizenRecord {
         public String sire;
         public long started;
+        /** The subrace a citizen onset grants on completion (1.4.23); null/absent = VAMPIRE. */
+        public String onsetSubrace;
         public List<Long> exposureTimes = new ArrayList<>();
         // The citizen's RETAINED lineage sire (1.4.17): unlike the onset
         // sire above (which clears when the onset completes), this one
@@ -171,13 +181,17 @@ public class RaceStore {
         rec.kit = yaml.getBoolean("kit", false);
         rec.subrace = yaml.getString("subrace");
         rec.vampireHistory = yaml.getBoolean("vampire-history", false);
+        rec.werewolfHistory = yaml.getBoolean("werewolf-history", false);
         rec.vampireSince = yaml.getLong("vampire-since", 0L);
+        rec.werewolfSince = yaml.getLong("werewolf-since", 0L);
         rec.wardUntil = yaml.getLong("ward-until", 0L);
         rec.turningSire = yaml.getString("turning-sire");
         rec.turningCompletes = yaml.getLong("turning-completes", 0L);
+        rec.turningSubrace = yaml.getString("turning-subrace");
         rec.baseChoicePending = yaml.getBoolean("base-choice-pending", false);
         rec.onsetSire = yaml.getString("onset-sire");
         rec.onsetStarted = yaml.getLong("onset-started", 0L);
+        rec.onsetSubrace = yaml.getString("onset-subrace");
         rec.exposureTimes = new ArrayList<>(yaml.getLongList("exposure-times"));
         if (yaml.contains("lineage-sire")) {
             rec.hasLineage = true;
@@ -194,6 +208,7 @@ public class RaceStore {
         rec.morphUsed = yaml.getBoolean("morph-used", false);
         if (yaml.contains("morph-beacons")) rec.morphBeacons = yaml.getBoolean("morph-beacons", false);
         rec.morphBatRolled = yaml.getBoolean("morph-bat-rolled", false);
+        rec.morphWolfRolled = yaml.getBoolean("morph-wolf-rolled", false);
         rec.morphLastForm = yaml.getString("morph-last-form");
         rec.morphTeachReadyAt = yaml.getLong("morph-teach-ready-at", 0L);
         rec.morphPetitionAt = yaml.getLong("morph-petition-at", 0L);
@@ -238,16 +253,20 @@ public class RaceStore {
         yaml.set("kit", rec.kit);
         if (rec.subrace != null) yaml.set("subrace", rec.subrace);
         if (rec.vampireHistory) yaml.set("vampire-history", true);
+        if (rec.werewolfHistory) yaml.set("werewolf-history", true);
         if (rec.vampireSince > 0) yaml.set("vampire-since", rec.vampireSince);
+        if (rec.werewolfSince > 0) yaml.set("werewolf-since", rec.werewolfSince);
         if (rec.wardUntil > 0) yaml.set("ward-until", rec.wardUntil);
         if (rec.turningSire != null) {
             yaml.set("turning-sire", rec.turningSire);
             yaml.set("turning-completes", rec.turningCompletes);
+            if (rec.turningSubrace != null) yaml.set("turning-subrace", rec.turningSubrace);
         }
         if (rec.baseChoicePending) yaml.set("base-choice-pending", true);
         if (rec.onsetSire != null) {
             yaml.set("onset-sire", rec.onsetSire);
             yaml.set("onset-started", rec.onsetStarted);
+            if (rec.onsetSubrace != null) yaml.set("onset-subrace", rec.onsetSubrace);
         }
         if (rec.exposureTimes != null && !rec.exposureTimes.isEmpty())
             yaml.set("exposure-times", new ArrayList<>(rec.exposureTimes));
@@ -265,6 +284,7 @@ public class RaceStore {
         if (rec.morphUsed) yaml.set("morph-used", true);
         if (rec.morphBeacons != null) yaml.set("morph-beacons", rec.morphBeacons);
         if (rec.morphBatRolled) yaml.set("morph-bat-rolled", true);
+        if (rec.morphWolfRolled) yaml.set("morph-wolf-rolled", true);
         if (rec.morphLastForm != null) yaml.set("morph-last-form", rec.morphLastForm);
         if (rec.morphTeachReadyAt > 0) yaml.set("morph-teach-ready-at", rec.morphTeachReadyAt);
         if (rec.morphPetitionAt > 0) yaml.set("morph-petition-at", rec.morphPetitionAt);
@@ -302,6 +322,7 @@ public class RaceStore {
         CitizenRecord rec = new CitizenRecord();
         rec.sire = yaml.getString("sire");
         rec.started = yaml.getLong("started", 0L);
+        rec.onsetSubrace = yaml.getString("onset-subrace");
         rec.exposureTimes = new ArrayList<>(yaml.getLongList("exposure-times"));
         rec.lineageSire = yaml.getString("lineage-sire");
         rec.morphRolled = yaml.getBoolean("morph-rolled", false);
@@ -317,6 +338,7 @@ public class RaceStore {
         if (rec.sire != null) {
             yaml.set("sire", rec.sire);
             yaml.set("started", rec.started);
+            if (rec.onsetSubrace != null) yaml.set("onset-subrace", rec.onsetSubrace);
         }
         if (rec.exposureTimes != null && !rec.exposureTimes.isEmpty())
             yaml.set("exposure-times", new ArrayList<>(rec.exposureTimes));
