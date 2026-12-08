@@ -637,7 +637,10 @@ TRAIT PACKAGE:
   appended last in the table) regardless of base race — the mirror of
   vampire -> BAT. Form health 20 (tamed wolf), melee only (no
   signature projectile), armor stow works form-generically. The wolf
-  is NOT hostile-read by default.
+  is NOT hostile-read by default. SIZE (Tyler's ruling, 2026-12-08):
+  the shape is TWICE vanilla size — morph scale 2.0 (MorphForm WOLF
+  defaultScale, config morph.scale.wolf) — a WEREWOLF, not a wolf; it
+  towers over players and does not fit a 2-block door in form.
 - SIGNATURE ACTIVE — PACK HOWL: winner-take-all over the base race
   active while WEREWOLF is carried (the Summon Thrall rule). Sneak +
   right-click empty hand; summons 2 wolves fighting for the caster

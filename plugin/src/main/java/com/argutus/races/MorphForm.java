@@ -72,9 +72,12 @@ public enum MorphForm {
      * bite IS the attack (vanilla wolf damage 4). NOT hostile-read by
      * default: {@code hostile} stays false, and the forced full-moon
      * state raises the hostile read dynamically (MorphLogic.readsHostile
-     * with the forced flag) rather than in this table.
+     * with the forced flag) rather than in this table. SIZE: Tyler's
+     * ruling (2026-12-08, same day) — the shape is TWICE vanilla size
+     * (defaultScale 2.0), a WEREWOLF, not a wolf: it towers over
+     * players and will not fit a 2-block door in form.
      */
-    WOLF("Wolf", "WOLF", 0.85, false, false, 1.0, 0.10f, false,
+    WOLF("Wolf", "WOLF", 2.0, false, false, 1.0, 0.10f, false,
             "You dreamed of running on four feet under a full moon, and woke with the taste of the hunt.", 20, 4, MorphSignature.NONE);
 
     /** A form's signature attack rider (Tyler's combat ruling: morphs fight as the creature). */

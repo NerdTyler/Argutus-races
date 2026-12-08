@@ -352,7 +352,7 @@ morph:
     iron_golem: 1.5
     allay: 0.35
     horse: 0.9
-    wolf: 0.85
+    wolf: 2.0
   beacons:
     # A player's personal master toggle for SEEING church beacons
     # starts here until they set their own (/morph beacons).

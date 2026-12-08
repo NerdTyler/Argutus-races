@@ -125,6 +125,8 @@ class MorphFormTest {
         assertEquals("Skeleton", MorphForm.SKELETON.displayName());
         assertEquals("SKELETON", MorphForm.SKELETON.entityTypeName());
         assertEquals(1.0, MorphForm.SKELETON.defaultScale(), 1e-9);
+        // Tyler's ruling (2026-12-08): the wolf shape is a WEREWOLF — twice vanilla size.
+        assertEquals(2.0, MorphForm.WOLF.defaultScale(), 1e-9);
         assertEquals(1.0, MorphForm.SKELETON.walkSpeedMultiplier(), 1e-9);
         assertEquals(0.10f, MorphForm.SKELETON.flySpeed(), 1e-9);
         // /morph skeleton resolves through the ordinary name path.
